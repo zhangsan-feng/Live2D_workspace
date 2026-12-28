@@ -1,0 +1,18 @@
+[package]
+name = "avatar-render-pipeline"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+autobins = false
+autoexamples = false
+
+[dependencies]
+avatar-core.workspace = true
+avatar-asset.workspace = true
+avatar-render-engine.workspace = true
+bytemuck.workspace = true
+log.workspace = true
+
+[dev-dependencies]
+pollster = "0.4"
+image.workspace = true

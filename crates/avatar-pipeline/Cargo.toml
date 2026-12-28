@@ -1,0 +1,18 @@
+[package]
+name = "avatar-pipeline"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+avatar-export = { path = "../avatar-export" }
+avatar-tracking.workspace = true
+avatar-editor = { path = "../avatar-editor" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log.workspace = true
+avatar-core.workspace = true
+avatar-asset.workspace = true
+avatar-animation.workspace = true
+avatar-render-engine.workspace = true
+avatar-render-pipeline.workspace = true

@@ -1,0 +1,12 @@
+[package]
+name = "avatar-animation"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+avatar-timeline = { path = "../avatar-timeline" }
+avatar-tracking.workspace = true
+avatar-core.workspace = true
+avatar-physics.workspace = true
+avatar-render-pipeline.workspace = true

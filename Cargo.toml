@@ -1,0 +1,103 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/avatar-core",
+    "crates/avatar-asset",
+    "crates/avatar-physics",
+    "crates/avatar-render-engine",
+    "crates/avatar-render-pipeline",
+    "crates/avatar-pipeline",
+    "crates/avatar-desktop",
+    "crates/avatar-mcp",
+    "crates/avatar-input",
+    "crates/avatar-tracking",
+    "crates/avatar-animation",
+    "crates/avatar-obs",
+    "crates/avatar-pet",
+    "crates/avatar-audio",
+    "crates/avatar-speech",
+    "crates/avatar-stage",
+    "crates/avatar-accessory",
+    "crates/avatar-timeline",
+    "crates/avatar-export",
+    "crates/avatar-plugin",
+    "crates/avatar-card",
+    "crates/avatar-editor",
+]
+default-members = ["."]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+# Internal workspace crates
+avatar-core = { path = "crates/avatar-core" }
+avatar-asset = { path = "crates/avatar-asset" }
+avatar-physics = { path = "crates/avatar-physics" }
+avatar-render-engine = { path = "crates/avatar-render-engine" }
+avatar-render-pipeline = { path = "crates/avatar-render-pipeline" }
+avatar-pipeline = { path = "crates/avatar-pipeline" }
+avatar-mcp = { path = "crates/avatar-mcp" }
+avatar-input = { path = "crates/avatar-input" }
+avatar-tracking = { path = "crates/avatar-tracking" }
+avatar-animation = { path = "crates/avatar-animation" }
+avatar-desktop = { path = "crates/avatar-desktop" }
+avatar-pet = { path = "crates/avatar-pet" }
+
+# NSH (Native Shell) + wgpu integration (wgpu is re-exported via nsh-gpu)
+# Disable all JS/QuickJS/WebView/editor bloat; keep only native GPU (`shader`) rendering.
+nsh-core = "0.10"
+nsh-gpu = "0.10"
+nsh-platform-windows = { version = "0.10", default-features = false, features = ["shader"] }
+
+# Low-level rendering & asset helpers
+bytemuck = { version = "1", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["png", "bmp", "tga"] }
+log = "0.4"
+
+[package]
+name = "live2d-studio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "live2d-studio"
+path = "src/main.rs"
+
+[dependencies]
+avatar-desktop.workspace = true
+avatar-mcp.workspace = true
+avatar-pet.workspace = true
+
+
+# Keep debug editor builds responsive: optimize the per-frame deformation,
+# animation and physics hot paths as well as high-resolution texture loading.
+[profile.dev.package.avatar-core]
+opt-level = 2
+[profile.dev.package.avatar-animation]
+opt-level = 2
+[profile.dev.package.avatar-physics]
+opt-level = 2
+[profile.dev.package.avatar-asset]
+opt-level = 2
+
+[profile.dev.package.avatar-render-pipeline]
+opt-level = 2
+
+[profile.dev.package.image]
+opt-level = 2
+
+[profile.dev.package.png]
+opt-level = 2
+
+[profile.dev.package.fdeflate]
+opt-level = 2
+
+[profile.dev.package.flate2]
+opt-level = 2
+
+[profile.dev.package.miniz_oxide]
+opt-level = 2

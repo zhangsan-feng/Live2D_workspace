@@ -1,0 +1,350 @@
+//! Live2D operation commands and validation.
+use super::{AppController, parameter_edits::ParameterState};
+use crate::PipelineTopic;
+use avatar_core::{
+    Live2DPhysicsConfig, Live2DTrackingMode,
+    live2d::{EXPRESSION_FX_PRESETS, EXPRESSION_PRESETS, VOWEL_PRESETS},
+};
+
+impl AppController {
+    pub fn set_live2d_tracking_mode(&self, mode: Live2DTrackingMode) {
+        if let Ok(mut guard) = self.scene.lock() {
+            if guard.live2d.tracking_mode != mode {
+                self.invalidate_parameter_edit();
+                guard.live2d.input.reset_tracking();
+                guard.live2d.pointer_active = false;
+            }
+            guard.live2d.tracking_mode = mode;
+        }
+        self.publish_events(&[
+            PipelineTopic::Tracking,
+            PipelineTopic::PoseActivity,
+            PipelineTopic::Parameters,
+        ]);
+        self.wake_gpu();
+    }
+
+    pub fn select_live2d_motion(&self, index: usize) {
+        self.select_motion_for_revision(None, index);
+    }
+
+    pub fn select_motion_for_revision(&self, revision: Option<u64>, index: usize) -> bool {
+        if let Ok(mut guard) = self.scene.lock() {
+            if revision.is_some_and(|r| r != guard.live2d.model_revision) {
+                return false;
+            }
+            if index >= self.live2d_meta().motions.len() {
+                return false;
+            }
+            self.invalidate_parameter_edit();
+            guard.live2d.input.reset_tracking();
+            guard.live2d.active_motion_index = index;
+            guard.live2d.tracking_mode = Live2DTrackingMode::Demo;
+            guard.live2d.motion_playing = true;
+        }
+        self.publish_events(&[
+            PipelineTopic::Motion,
+            PipelineTopic::Tracking,
+            PipelineTopic::PoseActivity,
+            PipelineTopic::Parameters,
+        ]);
+        self.wake_gpu();
+        true
+    }
+
+    pub fn toggle_live2d_motion_playing(&self) -> bool {
+        let res = if let Ok(mut guard) = self.scene.lock() {
+            guard.live2d.motion_playing = !guard.live2d.motion_playing;
+            guard.live2d.motion_playing
+        } else {
+            true
+        };
+        self.publish_events(&[PipelineTopic::Motion]);
+        self.wake_gpu();
+        res
+    }
+
+    pub fn cycle_live2d_motion_speed(&self) -> f32 {
+        let res = if let Ok(mut guard) = self.scene.lock() {
+            let next = if guard.live2d.motion_speed < 0.75 {
+                1.0
+            } else if guard.live2d.motion_speed < 1.25 {
+                1.5
+            } else {
+                0.5
+            };
+            guard.live2d.motion_speed = next;
+            next
+        } else {
+            1.0
+        };
+        self.publish_events(&[PipelineTopic::Motion]);
+        self.wake_gpu();
+        res
+    }
+
+    pub fn apply_live2d_expression(&self, expr_id: &str) {
+        self.apply_expression_for_revision(None, expr_id);
+    }
+
+    pub fn apply_expression_for_revision(&self, revision: Option<u64>, expr_id: &str) -> bool {
+        let Some(preset) = EXPRESSION_PRESETS.iter().find(|p| p.id == expr_id) else {
+            return false;
+        };
+        if let Ok(mut guard) = self.scene.lock() {
+            if revision.is_some_and(|r| r != guard.live2d.model_revision) {
+                return false;
+            }
+            let before = ParameterState::capture(&guard.live2d);
+            // Reset facial expression channels to neutral before applying the new preset.
+            if let Some(default_preset) = EXPRESSION_PRESETS.first() {
+                for &(k, v) in default_preset.params {
+                    guard.live2d.manual_params.set(k, v);
+                }
+            }
+            for &(k, v) in preset.params {
+                guard.live2d.manual_params.set(k, v);
+            }
+            // Re-apply active FX toggles on top of the selected expression.
+            let active_fx = guard.live2d.active_fx.clone();
+            for fx_id in &active_fx {
+                if let Some(fx) = EXPRESSION_FX_PRESETS.iter().find(|f| f.id == fx_id) {
+                    for &(k, v) in fx.params {
+                        guard.live2d.manual_params.set(k, v);
+                    }
+                }
+            }
+            guard.live2d.active_expression = expr_id.to_owned();
+            guard.live2d.active_vowel = None;
+            self.record_parameter_state(before, ParameterState::capture(&guard.live2d), None);
+        }
+        self.publish_events(&[PipelineTopic::Parameters]);
+        self.wake_gpu();
+        true
+    }
+
+    pub fn toggle_live2d_fx(&self, fx_id: &str) -> bool {
+        let active = if let Ok(mut guard) = self.scene.lock() {
+            let before = ParameterState::capture(&guard.live2d);
+            let now_active =
+                if let Some(pos) = guard.live2d.active_fx.iter().position(|id| id == fx_id) {
+                    guard.live2d.active_fx.remove(pos);
+                    false
+                } else {
+                    guard.live2d.active_fx.push(fx_id.to_owned());
+                    true
+                };
+            // Re-evaluate active expression + remaining FX so toggling off restores cleanly.
+            let expr_id = guard.live2d.active_expression.clone();
+            if let Some(default_preset) = EXPRESSION_PRESETS.first() {
+                for &(k, v) in default_preset.params {
+                    guard.live2d.manual_params.set(k, v);
+                }
+            }
+            if let Some(preset) = EXPRESSION_PRESETS.iter().find(|p| p.id == expr_id) {
+                for &(k, v) in preset.params {
+                    guard.live2d.manual_params.set(k, v);
+                }
+            }
+            let active_fx = guard.live2d.active_fx.clone();
+            for id in &active_fx {
+                if let Some(fx) = EXPRESSION_FX_PRESETS.iter().find(|f| f.id == id) {
+                    for &(k, v) in fx.params {
+                        guard.live2d.manual_params.set(k, v);
+                    }
+                }
+            }
+            self.record_parameter_state(before, ParameterState::capture(&guard.live2d), None);
+            now_active
+        } else {
+            false
+        };
+        self.publish_events(&[PipelineTopic::Parameters]);
+        self.wake_gpu();
+        active
+    }
+
+    pub fn is_live2d_fx_active(&self, fx_id: &str) -> bool {
+        self.scene
+            .lock()
+            .is_ok_and(|g| g.live2d.active_fx.iter().any(|id| id == fx_id))
+    }
+
+    pub fn apply_live2d_vowel(&self, vowel_id: &str) {
+        let Some(preset) = VOWEL_PRESETS.iter().find(|p| p.id == vowel_id) else {
+            return;
+        };
+        if let Ok(mut guard) = self.scene.lock() {
+            let before = ParameterState::capture(&guard.live2d);
+            for &(k, v) in preset.params {
+                guard.live2d.manual_params.set(k, v);
+            }
+            guard.live2d.active_vowel = if vowel_id == "REST" {
+                None
+            } else {
+                Some(vowel_id.to_owned())
+            };
+            self.record_parameter_state(before, ParameterState::capture(&guard.live2d), None);
+        }
+        self.publish_events(&[PipelineTopic::Parameters]);
+        self.wake_gpu();
+    }
+
+    pub fn set_live2d_hand_gesture(&self, is_left: bool, gesture: usize) {
+        if let Ok(mut guard) = self.scene.lock() {
+            let before = ParameterState::capture(&guard.live2d);
+            let g = gesture.min(4);
+            if is_left {
+                guard.live2d.hand_gesture_l = Some(g);
+            } else {
+                guard.live2d.hand_gesture_r = Some(g);
+            }
+            self.record_parameter_state(before, ParameterState::capture(&guard.live2d), None);
+        }
+        self.publish_events(&[PipelineTopic::Parameters]);
+        self.wake_gpu();
+    }
+
+    pub fn get_live2d_param(&self, id: &str) -> f32 {
+        self.read_live2d_param(id, false)
+    }
+
+    /// What the editable Studio preview currently shows, independent of the pet's live pose.
+    pub fn get_studio_live2d_param(&self, id: &str) -> f32 {
+        self.read_live2d_param(id, true)
+    }
+
+    fn read_live2d_param(&self, id: &str, studio: bool) -> f32 {
+        self.scene
+            .lock()
+            .map(|g| {
+                if id == "ParamHandLGesture" {
+                    return g.live2d.hand_gesture_l.unwrap_or(0) as f32;
+                }
+                if id == "ParamHandRGesture" {
+                    return g.live2d.hand_gesture_r.unwrap_or(0) as f32;
+                }
+                if g.live2d.tracking_mode == Live2DTrackingMode::Manual
+                    || (studio && g.live2d.input_owner == avatar_core::Live2DInputOwner::DesktopPet)
+                {
+                    g.live2d.manual_params.get(id)
+                } else {
+                    g.live2d.params.get(id)
+                }
+            })
+            .unwrap_or(0.0)
+    }
+
+    pub fn set_live2d_param(&self, id: &str, value: f32) {
+        self.set_parameter_for_revision(None, id, value);
+    }
+
+    pub fn reset_live2d_param_group(&self, group: &str) {
+        if let Ok(mut guard) = self.scene.lock() {
+            let before = ParameterState::capture(&guard.live2d);
+            if group == "body" {
+                guard.live2d.hand_gesture_l = None;
+                guard.live2d.hand_gesture_r = None;
+            }
+            for def in avatar_core::live2d::PARAM_DEFINITIONS
+                .iter()
+                .filter(|d| d.group == group && !d.read_only_physics)
+            {
+                guard.live2d.manual_params.set(def.id, def.default_value);
+            }
+            self.record_parameter_state(before, ParameterState::capture(&guard.live2d), None);
+        }
+        self.publish_events(&[PipelineTopic::Parameters]);
+        self.wake_gpu();
+    }
+
+    pub fn reset_live2d_manual_params(&self) {
+        if let Ok(mut guard) = self.scene.lock() {
+            let before = ParameterState::capture(&guard.live2d);
+            guard.live2d.manual_params = avatar_core::Live2DParams::default();
+            guard.live2d.active_expression = "default".to_owned();
+            guard.live2d.active_vowel = None;
+            guard.live2d.active_fx.clear();
+            guard.live2d.hand_gesture_l = None;
+            guard.live2d.hand_gesture_r = None;
+            self.record_parameter_state(before, ParameterState::capture(&guard.live2d), None);
+        }
+        self.publish_events(&[PipelineTopic::Parameters]);
+        self.wake_gpu();
+    }
+
+    pub fn physics_config(&self) -> Live2DPhysicsConfig {
+        self.scene
+            .lock()
+            .map(|g| g.live2d.physics.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn update_physics_config(&self, f: impl FnOnce(&mut Live2DPhysicsConfig)) {
+        if let Ok(mut guard) = self.scene.lock() {
+            f(&mut guard.live2d.physics);
+        }
+        self.publish_events(&[PipelineTopic::Physics]);
+        self.wake_gpu();
+    }
+
+    pub fn toggle_live2d_wireframe(&self) -> bool {
+        let res = if let Ok(mut guard) = self.scene.lock() {
+            guard.live2d.show_wireframe = !guard.live2d.show_wireframe;
+            guard.live2d.show_wireframe
+        } else {
+            false
+        };
+        self.publish_events(&[PipelineTopic::RenderOptions]);
+        self.wake_gpu();
+        res
+    }
+
+    pub fn toggle_live2d_head9axis(&self) -> bool {
+        let res = if let Ok(mut guard) = self.scene.lock() {
+            guard.live2d.head9axis_enabled = !guard.live2d.head9axis_enabled;
+            guard.live2d.head9axis_enabled
+        } else {
+            true
+        };
+        self.publish_events(&[PipelineTopic::RenderOptions]);
+        self.wake_gpu();
+        res
+    }
+
+    pub fn toggle_live2d_bust(&self) -> bool {
+        let res = if let Ok(mut guard) = self.scene.lock() {
+            guard.live2d.physics.bust_enabled = !guard.live2d.physics.bust_enabled;
+            guard.live2d.physics.bust_enabled
+        } else {
+            true
+        };
+        self.publish_events(&[PipelineTopic::Physics]);
+        self.wake_gpu();
+        res
+    }
+
+    pub fn toggle_live2d_breath(&self) -> bool {
+        let res = if let Ok(mut guard) = self.scene.lock() {
+            guard.live2d.physics.breath_enabled = !guard.live2d.physics.breath_enabled;
+            guard.live2d.physics.breath_enabled
+        } else {
+            true
+        };
+        self.publish_events(&[PipelineTopic::Physics]);
+        self.wake_gpu();
+        res
+    }
+
+    pub fn toggle_live2d_autoblink(&self) -> bool {
+        let res = if let Ok(mut guard) = self.scene.lock() {
+            guard.live2d.physics.auto_blink = !guard.live2d.physics.auto_blink;
+            guard.live2d.physics.auto_blink
+        } else {
+            true
+        };
+        self.publish_events(&[PipelineTopic::Physics]);
+        self.wake_gpu();
+        res
+    }
+}

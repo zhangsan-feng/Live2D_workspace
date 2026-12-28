@@ -1,0 +1,10 @@
+[package]
+name = "avatar-physics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+autobins = false
+autoexamples = false
+
+[dependencies]
+avatar-core.workspace = true

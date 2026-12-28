@@ -1,0 +1,9 @@
+[package]
+name = "avatar-editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Avatar authoring, mesh and rig editing."
+
+[dependencies]
+avatar-core.workspace = true

@@ -1,0 +1,128 @@
+//! Active rig resource aggregation and scene metadata synchronization.
+use super::AppController;
+use crate::PipelineTopic;
+use crate::live2d_data::Live2DUiMeta;
+use avatar_asset::live2d::{LoadedLive2DRig, load_live2d_rig_cancellable};
+use avatar_render_pipeline::Live2DRigRuntimeMeta;
+use std::path::{Path, PathBuf};
+
+impl AppController {
+    /// Loads a `rig.json` package from disk synchronously and installs it as the active Live2D rig.
+    #[allow(dead_code)]
+    pub fn import_live2d_rig(&self, path: &Path) -> Result<String, String> {
+        let ticket = self.begin_live2d_load();
+        let rig =
+            load_live2d_rig_cancellable(path, || ticket.cancelled()).map_err(|e| e.to_string())?;
+        self.complete_live2d_load(&ticket, rig)
+    }
+
+    /// Installs an already-decoded `LoadedLive2DRig` into both GPU slot and UI metadata.
+    pub(super) fn install_live2d_rig(&self, rig: LoadedLive2DRig) -> Result<String, String> {
+        let summary = format!(
+            "{} ({} 层 · {}×{})",
+            rig.manifest.display_name,
+            rig.manifest.parts.len(),
+            rig.manifest.canvas_width.round() as u32,
+            rig.manifest.canvas_height.round() as u32
+        );
+        let ui_meta = Live2DUiMeta::from_rig(&rig);
+        let runtime_meta = Live2DRigRuntimeMeta::from_rig(&rig);
+        let source_path = rig
+            .source_path
+            .canonicalize()
+            .unwrap_or_else(|_| rig.source_path.clone());
+        let model_name = rig.manifest.display_name.clone();
+        let bones = super::bones2d::load(&source_path, &rig.manifest.parts);
+
+        let mut scene = self.scene.lock().map_err(|e| e.to_string())?;
+        let mut slot = self.live2d_slot.lock().map_err(|e| e.to_string())?;
+        let mut meta = self.live2d_meta.lock().map_err(|e| e.to_string())?;
+        {
+            slot.revision = slot.revision.wrapping_add(1).max(1);
+            slot.runtime_meta = Some(runtime_meta);
+            slot.source_path = Some(source_path);
+            slot.pending_rig = Some(rig);
+        }
+        *meta = ui_meta;
+        drop(meta);
+        drop(slot);
+        {
+            scene.hidden_layers.clear();
+            scene.live2d.model_name = model_name;
+            scene.live2d.bones = std::sync::Arc::new(bones);
+            scene.live2d.bone_pose.clear();
+            scene.live2d.model_revision = scene.live2d.model_revision.wrapping_add(1);
+            scene.live2d.input.reset_tracking();
+            scene.live2d.pointer_active = false;
+            self.clear_parameter_history();
+            scene.live2d.active_motion_index = 0;
+            scene.live2d.manual_params = Default::default();
+            scene.live2d.params = Default::default();
+            scene.live2d.active_expression = "default".into();
+            scene.live2d.active_vowel = None;
+            scene.live2d.elapsed_sec = 0.0;
+            scene.live2d.hand_gesture_l = None;
+            scene.live2d.hand_gesture_r = None;
+            scene.live2d.active_fx.clear();
+            scene.zoom = 0.95;
+            scene.offset = [0.0, 0.0];
+        }
+        drop(scene);
+        self.wake_gpu();
+        Ok(summary)
+    }
+
+    /// Unloads the active Live2D rig and returns to an empty stage.
+    pub fn unload_live2d_rig(&self) {
+        let _generation = self.invalidate_live2d_loads();
+        let Ok(mut scene) = self.scene.lock() else {
+            return;
+        };
+        if let Ok(mut slot) = self.live2d_slot.lock() {
+            slot.revision = slot.revision.wrapping_add(1).max(1);
+            slot.runtime_meta = None;
+            slot.source_path = None;
+            slot.pending_rig = None;
+        }
+        if let Ok(mut meta) = self.live2d_meta.lock() {
+            *meta = Live2DUiMeta::default();
+        }
+        {
+            scene.hidden_layers.clear();
+            scene.live2d.model_name.clear();
+            scene.live2d.bones = Default::default();
+            scene.live2d.bone_pose.clear();
+            scene.live2d.model_revision = scene.live2d.model_revision.wrapping_add(1);
+            scene.live2d.input.reset_tracking();
+            scene.live2d.pointer_active = false;
+            self.clear_parameter_history();
+            scene.live2d.active_fx.clear();
+            scene.live2d.manual_params = Default::default();
+            scene.live2d.params = Default::default();
+            scene.live2d.active_expression = "default".into();
+            scene.live2d.active_vowel = None;
+            scene.live2d.hand_gesture_l = None;
+            scene.live2d.hand_gesture_r = None;
+            scene.live2d.active_motion_index = 0;
+            scene.zoom = 1.0;
+            scene.offset = [0.0, 0.0];
+        }
+        drop(scene);
+        drop(_generation);
+        self.publish_events(PipelineTopic::RIG_CHANGED);
+        self.wake_gpu();
+    }
+
+    pub fn active_rig_dir(&self) -> Option<PathBuf> {
+        if let Ok(slot) = self.live2d_slot.lock()
+            && let Some(path) = &slot.source_path
+            && let Some(parent) = path.parent()
+        {
+            return Some(parent.to_path_buf());
+        }
+        avatar_asset::live2d::live2d_library_dir()
+            .canonicalize()
+            .or_else(|_| avatar_asset::live2d::application_models_dir().canonicalize())
+            .ok()
+    }
+}

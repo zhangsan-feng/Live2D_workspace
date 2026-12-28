@@ -1,0 +1,12 @@
+[package]
+name = "avatar-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+avatar-core.workspace = true
+avatar-pipeline.workspace = true
+avatar-tracking.workspace = true
+serde_json = "1"
+log.workspace = true

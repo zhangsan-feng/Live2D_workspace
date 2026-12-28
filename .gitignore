@@ -1,0 +1,15 @@
+/target
+/.upstream/
+Cargo.lock
+**/*.rs.bk
+*.pdb
+.DS_Store
+Thumbs.db
+# Local third-party models (do not redistribute)
+/models/3D/
+/models/Daniya_MMD/
+/models/Live2D/
+/models/*.zip
+# Runtime data directory (keep directory, ignore generated runtime files)
+/data/*
+!/data/.gitkeep

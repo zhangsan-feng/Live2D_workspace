@@ -1,0 +1,450 @@
+//! Studio shell for layer-local 2D bone bindings and influence editing.
+use super::{
+    WorkbenchSignals,
+    live2d_inspector::{l2d_card, l2d_pill_button},
+    widgets::*,
+};
+use avatar_core::live2d::bones::{BoneBinding, WEIGHT_GRID, WEIGHT_POINTS};
+use avatar_pipeline::{AppController, BoneEdit};
+use nsh_core::prelude::*;
+
+#[derive(Clone)]
+struct EditTarget {
+    controller: AppController,
+    revision: u64,
+    layer: String,
+    status: Signal<SharedString>,
+}
+impl EditTarget {
+    fn edit(&self, edit: BoneEdit) {
+        self.status.set(SharedString::from(
+            match self
+                .controller
+                .edit_bone_binding(self.revision, &self.layer, edit)
+            {
+                Ok(true) => "已修改（请保存）".into(),
+                Ok(false) => "无变化".into(),
+                Err(e) => e,
+            },
+        ));
+    }
+    fn button(&self, label: impl Into<SharedString>, edit: BoneEdit) -> View {
+        let target = self.clone();
+        let label = label.into();
+        l2d_pill_button(move || label.clone(), || false, move || target.edit(edit))
+    }
+}
+
+pub fn tab(controller: AppController, ui: WorkbenchSignals) -> impl IntoElement {
+    let layer = signal(0usize);
+    let bone = signal(0usize);
+    let joint = signal(0usize);
+    let subtract = signal(false);
+    let show_layers = signal(false);
+    let status = signal(SharedString::from("选择图层后创建骨骼链"));
+    view()
+        .flex()
+        .flex_col()
+        .w_full()
+        .gap(px(8.0))
+        .child(
+            text(move || status.get())
+                .text_xs()
+                .text_color(rgb(L2D_TEXT_SECONDARY)),
+        )
+        .child(dynamic(move || {
+            let _ = ui.live2d_revision.get();
+            let _ = ui.bone_revision.get();
+            let (revision, rig, layers) = controller.bone_editor_snapshot();
+            if layers.is_empty() {
+                return vec![text("请先加载角色").into_element()];
+            }
+            let count = layers.len();
+            let index = layer.get().min(count - 1);
+            let entry = &layers[index];
+            let mut elements = vec![];
+            let label = SharedString::from(format!(
+                "{}  ({}/{})",
+                entry.name_zh,
+                index + 1,
+                layers.len()
+            ));
+            let mut picker = l2d_card("图层").child(text(label).text_xs()).child(
+                view()
+                    .flex()
+                    .flex_row()
+                    .gap(px(4.0))
+                    .child(l2d_pill_button(
+                        || SharedString::from("上一层"),
+                        || false,
+                        move || {
+                            layer.set(index.saturating_sub(1));
+                            bone.set(0);
+                            joint.set(0);
+                        },
+                    ))
+                    .child(l2d_pill_button(
+                        || SharedString::from("下一层"),
+                        || false,
+                        move || {
+                            layer.set((index + 1).min(count - 1));
+                            bone.set(0);
+                            joint.set(0);
+                        },
+                    ))
+                    .child(l2d_pill_button(
+                        || SharedString::from("列表"),
+                        move || show_layers.get(),
+                        move || show_layers.update(|v| *v = !*v),
+                    )),
+            );
+            if show_layers.get() {
+                picker = picker.child(view().flex().flex_col().gap(px(3.0)).children(
+                    layers.iter().enumerate().map(|(i, l)| {
+                        let label = SharedString::from(format!(
+                            "{}{}",
+                            if rig.contains_key(&l.id) { "● " } else { "" },
+                            l.name_zh
+                        ));
+                        l2d_pill_button(
+                            move || label.clone(),
+                            move || index == i,
+                            move || {
+                                layer.set(i);
+                                bone.set(0);
+                                joint.set(0);
+                                show_layers.set(false);
+                            },
+                        )
+                        .into_element()
+                    }),
+                ));
+            }
+            elements.push(picker.into_element());
+            let target = EditTarget {
+                controller: controller.clone(),
+                revision,
+                layer: entry.id.clone(),
+                status,
+            };
+            let saver = controller.clone();
+            elements.push(
+                l2d_pill_button(
+                    || SharedString::from("保存当前角色骨骼配置"),
+                    || false,
+                    move || {
+                        status.set(SharedString::from(
+                            match saver.save_bone_bindings(revision) {
+                                Ok(_) => "已保存".into(),
+                                Err(e) => e,
+                            },
+                        ));
+                    },
+                )
+                .into_element(),
+            );
+            if let Some(b) = rig.get(&entry.id) {
+                elements.push(chain_editor(&target, b, bone, joint).into_element());
+                elements.push(weight_editor(&target, b, bone, subtract).into_element());
+                elements.push(physics_editor(&target, b).into_element());
+            } else {
+                elements.push(
+                    target
+                        .button("创建 3 段动态骨骼", BoneEdit::Create)
+                        .into_element(),
+                );
+            }
+            elements
+        }))
+}
+
+fn chain_editor(
+    t: &EditTarget,
+    b: &BoneBinding,
+    bone: Signal<usize>,
+    joint: Signal<usize>,
+) -> View {
+    let selected = bone.get().min(b.bone_count() - 1);
+    let j = joint.get().min(b.joints.len() - 1);
+    let pos = b.joints[j];
+    let rotation = b.rotations[selected];
+    let mut card =
+        l2d_card("骨骼链 / FK")
+            .child(chain_preview(b, selected, j, bone, joint))
+            .child(view().flex().flex_row().flex_wrap().gap(px(3.0)).children(
+                (0..b.bone_count()).map(|i| {
+                    l2d_pill_button(
+                        move || SharedString::from(format!("B{}", i + 1)),
+                        move || selected == i,
+                        move || bone.set(i),
+                    )
+                    .into_element()
+                }),
+            ))
+            .child(
+                view()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap(px(3.0))
+                    .child(t.button(
+                        if b.enabled {
+                            "绑定: 开"
+                        } else {
+                            "绑定: 关"
+                        },
+                        BoneEdit::Enabled(!b.enabled),
+                    ))
+                    .child(t.button("增加骨骼", BoneEdit::AddJoint))
+                    .child(t.button("减少骨骼", BoneEdit::RemoveJoint))
+                    .child(t.button("解除绑定", BoneEdit::Remove)),
+            )
+            .child(text("关节坐标：图层左上 (0,0)，右下 (1,1)").text_xs())
+            .child(view().flex().flex_row().flex_wrap().gap(px(3.0)).children(
+                (0..b.joints.len()).map(|i| {
+                    l2d_pill_button(
+                        move || SharedString::from(format!("J{i}")),
+                        move || j == i,
+                        move || joint.set(i),
+                    )
+                    .into_element()
+                }),
+            ));
+    for (axis, name) in [(0, "X"), (1, "Y")] {
+        let mut lo = pos;
+        let mut hi = pos;
+        lo[axis] = (lo[axis] - 0.05).max(0.0);
+        hi[axis] = (hi[axis] + 0.05).min(1.0);
+        card = card.child(step_row(
+            t,
+            format!("{name} {:.2}", pos[axis]),
+            BoneEdit::MoveJoint {
+                joint: j,
+                position: lo,
+            },
+            BoneEdit::MoveJoint {
+                joint: j,
+                position: hi,
+            },
+        ));
+    }
+    card.child(step_row(
+        t,
+        format!("旋转 {:.0}°", rotation.to_degrees()),
+        BoneEdit::Rotate {
+            bone: selected,
+            radians: (rotation - 0.087266).max(-std::f32::consts::PI),
+        },
+        BoneEdit::Rotate {
+            bone: selected,
+            radians: (rotation + 0.087266).min(std::f32::consts::PI),
+        },
+    ))
+    .child(t.button(
+        "旋转归零",
+        BoneEdit::Rotate {
+            bone: selected,
+            radians: 0.0,
+        },
+    ))
+}
+
+/// Compact UV-space rest skeleton. Joint markers select the corresponding editor control.
+fn chain_preview(
+    b: &BoneBinding,
+    selected: usize,
+    selected_joint: usize,
+    bone: Signal<usize>,
+    joint: Signal<usize>,
+) -> View {
+    const SIZE: f32 = 144.0;
+    const PAD: f32 = 10.0;
+    let mut diagram = view()
+        .relative()
+        .w(px(SIZE + PAD * 2.0))
+        .h(px(SIZE + PAD * 2.0))
+        .bg(rgb(L2D_BG_CONTROL))
+        .border(px(1.0))
+        .border_color(rgb(L2D_BORDER_SOFT))
+        .rounded(px(4.0));
+    for (i, pair) in b.joints.windows(2).enumerate() {
+        let a = pair[0];
+        let z = pair[1];
+        let color = if selected == i { 0xffb14b } else { 0x768aa8 };
+        let steps = ((a[0] - z[0]).hypot(a[1] - z[1]) * SIZE / 4.0)
+            .ceil()
+            .max(1.0) as usize;
+        for step in 0..=steps {
+            let k = step as f32 / steps as f32;
+            let x = PAD + (a[0] + (z[0] - a[0]) * k) * SIZE;
+            let y = PAD + (a[1] + (z[1] - a[1]) * k) * SIZE;
+            diagram = diagram.child(
+                view()
+                    .absolute()
+                    .left(px(x - 2.0))
+                    .top(px(y - 2.0))
+                    .w(px(4.0))
+                    .h(px(4.0))
+                    .rounded(px(2.0))
+                    .bg(rgb(color))
+                    .pointer_events(PointerEvents::None),
+            );
+        }
+    }
+    for (i, p) in b.joints.iter().enumerate() {
+        let last = b.bone_count() - 1;
+        diagram = diagram.child(
+            view()
+                .absolute()
+                .left(px(PAD + p[0] * SIZE - 8.0))
+                .top(px(PAD + p[1] * SIZE - 8.0))
+                .w(px(16.0))
+                .h(px(16.0))
+                .rounded(px(8.0))
+                .bg(rgb(if i == selected_joint {
+                    0xffb14b
+                } else {
+                    0x526681
+                }))
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .on_press(move || {
+                    joint.set(i);
+                    bone.set(i.min(last));
+                })
+                .child(text(format!("{i}")).text_xs().text_color(rgb(0xffffff))),
+        );
+    }
+    view().w_full().items_center().child(diagram)
+}
+
+fn weight_editor(
+    t: &EditTarget,
+    b: &BoneBinding,
+    bone: Signal<usize>,
+    subtract: Signal<bool>,
+) -> View {
+    let selected = bone.get().min(b.bone_count() - 1);
+    let minus = subtract.get();
+    l2d_card("权重编辑（图层 UV 网格）")
+        .child(
+            text(format!(
+                "B{} 权重：点击格点 ±10%；红色越深影响越大",
+                selected + 1
+            ))
+            .text_xs(),
+        )
+        .child(
+            view()
+                .flex()
+                .flex_row()
+                .gap(px(4.0))
+                .child(l2d_pill_button(
+                    || SharedString::from("增加"),
+                    move || !subtract.get(),
+                    move || subtract.set(false),
+                ))
+                .child(l2d_pill_button(
+                    || SharedString::from("减少"),
+                    move || subtract.get(),
+                    move || subtract.set(true),
+                ))
+                .child(t.button("自动权重", BoneEdit::AutoWeights)),
+        )
+        .child(
+            view()
+                .grid()
+                .grid_cols(WEIGHT_GRID as u16)
+                .gap(px(3.0))
+                .children((0..WEIGHT_POINTS).map(|i| {
+                    let w = b.weights[i][selected];
+                    let target = t.clone();
+                    let color = 0x303036 + (((w * 170.0) as u32) << 16);
+                    view()
+                        .h(px(32.0))
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(4.0))
+                        .bg(rgb(color))
+                        .cursor_pointer()
+                        .on_press(move || {
+                            target.edit(BoneEdit::Weight {
+                                point: i,
+                                bone: selected,
+                                value: (w + if minus { -0.1 } else { 0.1 }).clamp(0.0, 1.0),
+                            })
+                        })
+                        .child(
+                            text(format!("{:.0}", w * 100.0))
+                                .text_xs()
+                                .text_color(rgb(0xffffff)),
+                        )
+                        .into_element()
+                })),
+        )
+        .child(
+            text("未分配权重保留原变形；各骨骼权重总和不超过 100%。")
+                .text_xs()
+                .text_color(rgb(L2D_TEXT_SECONDARY)),
+        )
+}
+
+fn step_row(t: &EditTarget, label: String, dec: BoneEdit, inc: BoneEdit) -> View {
+    view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .gap(px(4.0))
+        .child(text(label).text_xs())
+        .child(
+            view()
+                .flex()
+                .flex_row()
+                .gap(px(3.0))
+                .child(t.button("−", dec))
+                .child(t.button("+", inc)),
+        )
+}
+
+fn physics_editor(t: &EditTarget, b: &BoneBinding) -> View {
+    let values = [b.stiffness, b.damping, b.wind, b.gravity, b.limit];
+    let command = |v: [f32; 5]| BoneEdit::Physics {
+        stiffness: v[0],
+        damping: v[1],
+        wind: v[2],
+        gravity: v[3],
+        limit: v[4],
+    };
+    let mut card = l2d_card("动态骨骼物理").child(t.button(
+        if b.dynamic {
+            "动态: 开"
+        } else {
+            "动态: 关"
+        },
+        BoneEdit::Dynamic(!b.dynamic),
+    ));
+    for (i, (name, step, min, max)) in [
+        ("刚度", 2.0, 1.0, 80.0),
+        ("阻尼", 0.5, 1.0, 20.0),
+        ("风力", 0.1, 0.0, 3.0),
+        ("重力", 1.0, 0.0, 30.0),
+        ("角度限制(rad)", 0.05, 0.05, 1.5),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut lo = values;
+        let mut hi = values;
+        lo[i] = (lo[i] - step).max(min);
+        hi[i] = (hi[i] + step).min(max);
+        card = card.child(step_row(
+            t,
+            format!("{name} {:.2}", values[i]),
+            command(lo),
+            command(hi),
+        ));
+    }
+    card
+}

@@ -1,0 +1,18 @@
+[package]
+name = "avatar-pet"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+autobins = false
+autoexamples = false
+description = "Native desktop pet window and integration."
+
+[dependencies]
+avatar-core.workspace = true
+avatar-input.workspace = true
+avatar-pipeline.workspace = true
+nsh-core.workspace = true
+nsh-gpu.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }

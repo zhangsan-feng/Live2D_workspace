@@ -1,0 +1,8 @@
+[package]
+name = "avatar-speech"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Speech providers and lip-sync signals."
+
+[dependencies]

@@ -1,0 +1,22 @@
+[package]
+name = "avatar-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+autobins = false
+autoexamples = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log.workspace = true
+avatar-core.workspace = true
+avatar-pipeline.workspace = true
+avatar-input.workspace = true
+avatar-asset.workspace = true
+nsh-core.workspace = true
+nsh-gpu.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+nsh-platform-windows.workspace = true
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }

@@ -1,0 +1,3 @@
+//! Editing operations available to the shared pipeline.
+pub use crate::core::EditHistory;
+pub use crate::bones::{BoneEdit, edit_binding};

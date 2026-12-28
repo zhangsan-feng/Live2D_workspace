@@ -1,0 +1,10 @@
+[package]
+name = "avatar-export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Image, video and layered document export."
+
+[dependencies]
+avatar-core.workspace = true
+encoding_rs = "0.8"

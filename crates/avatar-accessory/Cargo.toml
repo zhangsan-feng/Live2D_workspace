@@ -1,0 +1,8 @@
+[package]
+name = "avatar-accessory"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Accessory attachment and outfit state."
+
+[dependencies]

@@ -1,0 +1,8 @@
+[package]
+name = "avatar-timeline"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Timeline data, keyframes and playback scheduling."
+
+[dependencies]
