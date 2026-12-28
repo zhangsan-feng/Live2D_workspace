@@ -4,11 +4,26 @@ use avatar_pipeline::AppController;
 use std::{process::ExitCode, sync::OnceLock};
 
 type PetOpenHook = fn(AppController, Box<dyn Fn()>, Box<dyn Fn(bool)>) -> bool;
+type ObsOpenHook = fn(AppController, Box<dyn Fn()>) -> bool;
+
+/// Composition-root shell hooks injected by the root binary without cross-shell crate dependencies.
+pub struct ShellHooks {
+    pub startup: fn(AppController),
+    pub open_pet: PetOpenHook,
+    pub close_pet: fn(),
+    pub set_pet_click_through: fn(bool),
+    pub open_obs: ObsOpenHook,
+    pub close_obs: fn(),
+    pub resize_obs: fn(u32, u32),
+}
 
 static STARTUP: OnceLock<fn(AppController)> = OnceLock::new();
 static PET_OPEN: OnceLock<PetOpenHook> = OnceLock::new();
 static PET_CLOSE: OnceLock<fn()> = OnceLock::new();
 static PET_CLICK_THROUGH: OnceLock<fn(bool)> = OnceLock::new();
+static OBS_OPEN: OnceLock<ObsOpenHook> = OnceLock::new();
+static OBS_CLOSE: OnceLock<fn()> = OnceLock::new();
+static OBS_RESIZE: OnceLock<fn(u32, u32)> = OnceLock::new();
 
 /// Optional composition-root hook; Desktop does not depend on other operation shells.
 pub fn run_with_startup(startup: fn(AppController)) -> ExitCode {
@@ -30,6 +45,22 @@ pub fn run_with_hooks(
         || PET_OPEN.set(open_pet).is_err()
         || PET_CLOSE.set(close_pet).is_err()
         || PET_CLICK_THROUGH.set(set_pet_click_through).is_err()
+    {
+        return ExitCode::FAILURE;
+    }
+    run()
+}
+
+/// Launches Desktop with full composition-root shell hooks (MCP, Desktop Pet, OBS)
+/// without introducing cross-shell crate dependencies.
+pub fn run_with_shell_hooks(hooks: ShellHooks) -> ExitCode {
+    if STARTUP.set(hooks.startup).is_err()
+        || PET_OPEN.set(hooks.open_pet).is_err()
+        || PET_CLOSE.set(hooks.close_pet).is_err()
+        || PET_CLICK_THROUGH.set(hooks.set_pet_click_through).is_err()
+        || OBS_OPEN.set(hooks.open_obs).is_err()
+        || OBS_CLOSE.set(hooks.close_obs).is_err()
+        || OBS_RESIZE.set(hooks.resize_obs).is_err()
     {
         return ExitCode::FAILURE;
     }
@@ -61,6 +92,24 @@ pub(crate) fn close_pet() {
 pub(crate) fn set_pet_click_through(enabled: bool) {
     if let Some(set_ct) = PET_CLICK_THROUGH.get() {
         set_ct(enabled);
+    }
+}
+
+pub(crate) fn open_obs(controller: AppController, on_close: Box<dyn Fn()>) -> bool {
+    OBS_OPEN
+        .get()
+        .is_some_and(|open| open(controller, on_close))
+}
+
+pub(crate) fn close_obs() {
+    if let Some(close) = OBS_CLOSE.get() {
+        close();
+    }
+}
+
+pub(crate) fn resize_obs(width: u32, height: u32) {
+    if let Some(resize) = OBS_RESIZE.get() {
+        resize(width, height);
     }
 }
 

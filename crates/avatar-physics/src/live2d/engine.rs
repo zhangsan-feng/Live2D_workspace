@@ -193,15 +193,13 @@ impl Live2DPhysicsEngine {
 
         // Fixed-step accumulator (max 8 substeps per frame)
         self.accum = (self.accum + dt).min(self.step_dt * 8.0);
-        let breeze1 = (self.elapsed * 1.15).sin() * 0.06 + (self.elapsed * 2.3).cos() * 0.025;
-        let breeze2 = (self.elapsed * 0.85 + 1.1).sin() * 0.07 + (self.elapsed * 1.7).cos() * 0.03;
         let aquatic = (self.elapsed * 1.35).sin() * 0.14 + (self.elapsed * 0.68).cos() * 0.06;
 
         let mut stepped = false;
         while self.accum >= self.step_dt {
             self.accum -= self.step_dt;
             stepped = true;
-            self.step_chains_once(params, &velocities, config, breeze1, breeze2, aquatic);
+            self.step_chains_once(params, &velocities, config, aquatic);
             self.step_bust_once(params, &velocities, config);
         }
 
@@ -251,12 +249,9 @@ impl Live2DPhysicsEngine {
         params: &mut Live2DParams,
         velocities: &HashMap<String, f32>,
         config: &Live2DPhysicsConfig,
-        breeze1: f32,
-        breeze2: f32,
         aquatic: f32,
     ) {
         let step_dt = self.step_dt;
-        let wind_scale = 1.0f32;
         let head_scale = ((self.head_range.x + self.head_range.y) * 0.5).clamp(0.5, 2.0);
 
         for active in &mut self.chains {
@@ -266,8 +261,6 @@ impl Live2DPhysicsEngine {
                 target_angle += eval_angle_term(
                     term,
                     params,
-                    breeze1 * wind_scale,
-                    breeze2 * wind_scale,
                     aquatic,
                 );
             }
@@ -412,8 +405,6 @@ impl Live2DPhysicsEngine {
 fn eval_angle_term(
     term: &PhysicsTerm,
     params: &Live2DParams,
-    breeze1: f32,
-    breeze2: f32,
     aquatic: f32,
 ) -> f32 {
     if let Some(param) = &term.param {
@@ -424,8 +415,8 @@ fn eval_angle_term(
     }
     if let Some(sig) = term.signal {
         let s = match sig {
-            PhysicsSignal::Breeze1 => breeze1,
-            PhysicsSignal::Breeze2 => breeze2,
+            // Ambient wind is intentionally disabled for the studio.
+            PhysicsSignal::Breeze1 | PhysicsSignal::Breeze2 => 0.0,
             PhysicsSignal::Aquatic => aquatic,
             PhysicsSignal::GravityX | PhysicsSignal::GravityY | PhysicsSignal::ShakeX | PhysicsSignal::ShakeY => 0.0,
         };

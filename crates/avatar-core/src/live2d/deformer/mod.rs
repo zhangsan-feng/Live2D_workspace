@@ -467,58 +467,6 @@ impl Live2DDeformState {
         }
     }
 
-    /// Compiles and caches shared-skeleton vertex weights, effective FFD anchors,
-    /// and per-part Physics3 double-swing suppression flags when the rig revision changes.
-    pub fn sync_shared_skeleton(&mut self, rig: &std::sync::Arc<super::skeleton2d::SkeletonRig>) {
-        let cache = &mut self.shared_skin_cache;
-        if std::sync::Arc::ptr_eq(&cache.rig, rig) {
-            return;
-        }
-        cache.parts.resize_with(self.parts.len(), || None);
-        cache.part_suppresses_physics3.resize(self.parts.len(), false);
-        let mut any_suppressed = false;
-        for (i, part) in self.parts.iter().enumerate() {
-            let binding = rig.layers.get(&part.meta.id);
-            if binding != cache.rig.layers.get(&part.meta.id) {
-                cache.parts[i] = binding.map(|b| shared_skin::compile(b, &part.uvs));
-            }
-            let suppress = rig.suppress_overlapping_physics3
-                && binding.is_some_and(|b| shared_skin::skin_uses_dynamic_bone(b, rig));
-            cache.part_suppresses_physics3[i] = suppress;
-            any_suppressed |= suppress;
-        }
-        cache.bone_anchors = (0..rig.bones.len())
-            .map(|i| rig.effective_anchor(i))
-            .collect();
-        cache.any_suppressed = any_suppressed;
-        cache.rig = rig.clone();
-    }
-
-    pub fn apply_shared_skeleton(
-        &mut self,
-        rig: &std::sync::Arc<super::skeleton2d::SkeletonRig>,
-        pose: &super::skeleton2d::SkeletonPose,
-        out: &mut Live2DFrameOutput,
-    ) {
-        self.sync_shared_skeleton(rig);
-        let cache = &self.shared_skin_cache;
-        if rig.layers.is_empty() || pose.len() != rig.bones.len() {
-            return;
-        }
-        let matrices = shared_skin::matrices(pose, &cache.bone_anchors, &self.last_anchor_frames);
-        if matrices.iter().flatten().all(|v| v.abs() < 1e-7) {
-            return;
-        }
-        for (part, weights) in self.parts.iter().zip(&cache.parts) {
-            let Some(weights) = weights else {
-                continue;
-            };
-            let start = part.base_vertex_offset as usize;
-            let end = start + part.base_positions.len() / 2;
-            shared_skin::skin(weights, &matrices, &mut out.vertices[start..end]);
-        }
-    }
-
     /// Visible geometry whose positions depend on time even with unchanged parameters.
     pub fn has_time_animated_geometry(&self) -> bool {
         self.parts.iter().any(|part| {
@@ -642,7 +590,11 @@ impl Live2DDeformState {
             has_visible_pout,
             has_visible_tongue_out,
         );
-        self.last_anchor_frames = shared_skin::SkeletonAnchorFrames::from_kinematics(&kin);
+        self.last_anchor_frames.update(
+            &kin,
+            &self.shared_skin_cache.rig,
+            &self.shared_skin_cache.bone_arm_roots,
+        );
         let suppressed_pair = if self.shared_skin_cache.any_suppressed {
             let sp = shared_skin::suppress_physics3_sway_params(params);
             let sk = FrameKinematics::prepare(
@@ -680,6 +632,14 @@ impl Live2DDeformState {
             } else {
                 (params, &kin)
             };
+            let suppress_arm_ffd = self
+                .shared_skin_cache
+                .part_suppresses_arm_ffd
+                .get(idx)
+                .copied()
+                .unwrap_or(false);
+            let arm_frame = self.shared_skin_cache.part_arm_roots.get(idx).copied().flatten()
+                .and_then(|root| self.last_anchor_frames.arms.get(root).copied());
             deform_single_part(
                 &mut self.parts[idx],
                 part_params,
@@ -688,6 +648,8 @@ impl Live2DDeformState {
                 part_kin,
                 &self.deformer_states,
                 grip_vis,
+                suppress_arm_ffd,
+                arm_frame,
             );
         }
 

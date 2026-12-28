@@ -11,7 +11,6 @@ pub struct SkeletonPhysics {
     velocities: Vec<f32>,
     angles: Vec<f32>,
     pose: SkeletonPose,
-    clock: f32,
     accumulator: f32,
     last_head: Option<f32>,
     head_velocity: f32,
@@ -61,14 +60,9 @@ impl SkeletonPhysics {
         // Bounded 12 fixed substeps even if the renderer was suspended.
         while self.accumulator >= STEP {
             self.accumulator -= STEP;
-            self.clock += STEP;
             for (i, b) in rig.bones.iter().enumerate() {
                 let base = base_angle(i);
                 if b.dynamic {
-                    let phase = i as f32 * 0.73;
-                    let wind_raw = ((self.clock * 1.9 + phase).sin() * 2.0
-                        + (self.clock * 3.7 + phase * 1.4).sin() * 0.8)
-                        * b.spring.wind;
                     let gravity_torque = if b.spring.gravity > 1e-4 {
                         let rest = sub(b.tail, b.head);
                         let len = length(rest).max(1e-4);
@@ -79,7 +73,7 @@ impl SkeletonPhysics {
                     } else {
                         0.0
                     };
-                    let impulse = -accel * 0.7 + wind_raw + gravity_torque;
+                    let impulse = -accel * 0.7 + gravity_torque;
                     self.velocities[i] += (-b.spring.stiffness * self.offsets[i]
                         - b.spring.damping * self.velocities[i]
                         + impulse)
@@ -217,6 +211,23 @@ mod tests {
         assert!(moved);
         assert!(runtime.step(&rig, &authored, STEP, 0., false).is_none());
     }
+    #[test]
+    fn stationary_dynamic_bone_has_no_ambient_wind() {
+        let mut rig = SkeletonRig::default();
+        let mut bone = TreeBone::new("skirt".into(), None, [0., 0.], [0., 100.]);
+        bone.dynamic = true;
+        bone.spring.wind = 4.0; // Old saved rig values cannot re-enable ambient wind.
+        rig.bones.push(bone);
+        let rig = Arc::new(rig);
+        let mut authored = vec![];
+        forward(&rig, &[0.], &mut authored);
+        let mut physics = SkeletonPhysics::default();
+        for _ in 0..240 {
+            let pose = physics.step(&rig, &authored, STEP, 0., true).unwrap();
+            assert_eq!(pose[0], authored[0]);
+        }
+    }
+
     #[test]
     fn gravity_pulls_horizontal_dynamic_bone_downward() {
         let mut r = SkeletonRig::default();

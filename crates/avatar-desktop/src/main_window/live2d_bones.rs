@@ -1,8 +1,8 @@
 //! Studio shell for layer-local 2D bone bindings and influence editing.
 use super::{
-    WorkbenchSignals,
     live2d_inspector::{l2d_card, l2d_pill_button},
     widgets::*,
+    WorkbenchSignals,
 };
 use avatar_core::live2d::bones::{BoneBinding, WEIGHT_GRID, WEIGHT_POINTS};
 use avatar_pipeline::{AppController, BoneEdit, SkeletonEditorSnapshot};
@@ -10,8 +10,8 @@ use nsh_core::prelude::*;
 use std::sync::Arc;
 mod shared_tree;
 pub(crate) use shared_tree::{
-    EditMode as SkeletonEditMode, LayerFilter as SkeletonLayerFilter,
-    overlay as skeleton_viewport_overlay,
+    overlay as skeleton_viewport_overlay, EditMode as SkeletonEditMode,
+    LayerFilter as SkeletonLayerFilter,
 };
 
 /// Local presentation and pending-command feedback, not a second skeleton state.
@@ -552,16 +552,14 @@ fn physics_editor(t: &EditTarget, b: &BoneBinding) -> View {
         },
         BoneEdit::Dynamic(!b.dynamic),
     ));
-    for (i, (name, step, min, max)) in [
-        ("刚度", 2.0, 1.0, 80.0),
-        ("阻尼", 0.5, 1.0, 20.0),
-        ("风力", 0.1, 0.0, 3.0),
-        ("重力", 1.0, 0.0, 30.0),
-        ("角度限制(rad)", 0.05, 0.05, 1.5),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    // Keep the serialized wind field unchanged for older rigs, but ambient
+    // wind is disabled and no longer an editable simulation control.
+    for (i, name, step, min, max) in [
+        (0, "刚度", 2.0, 1.0, 80.0),
+        (1, "阻尼", 0.5, 1.0, 20.0),
+        (3, "重力", 1.0, 0.0, 30.0),
+        (4, "角度限制(rad)", 0.05, 0.05, 1.5),
+    ] {
         let mut lo = values;
         let mut hi = values;
         lo[i] = (lo[i] - step).max(min);

@@ -1,5 +1,39 @@
-//! Bounded CCD IK for the shared 2D tree, evaluated when authored commands change.
-use avatar_core::live2d::skeleton2d::*;
+//! Bounded CCD IK and Live2D parameter-driven FK for the shared 2D skeleton tree.
+use avatar_core::live2d::{params::Live2DParams, skeleton2d::*};
+
+mod arm_constraints;
+mod arm_ik;
+mod front_arm;
+pub use front_arm::project_front_arms;
+
+/// Layers Live2D parameter-driven bone rotations atop an authored FK/IK pose.
+/// Returns `true` when `out` was populated (at least one bone has a driver).
+pub fn evaluate_driven_pose(
+    rig: &SkeletonRig,
+    authored: &[BoneTransform],
+    params: &Live2DParams,
+    out: &mut SkeletonPose,
+) -> bool {
+    if !rig.has_param_drivers() || authored.len() != rig.bones.len() {
+        return false;
+    }
+    let mut angles = [0.0f32; MAX_TREE_BONES];
+    for (i, bone) in rig.bones.iter().enumerate() {
+        let base = authored[i].angle - bone.parent.map_or(0.0, |p| authored[p].angle);
+        let delta = bone
+            .driver
+            .as_ref()
+            .map_or(0.0, |d| d.eval(params.get(&d.param)));
+        angles[i] = arm_constraints::constrain_driver(rig, i, base, delta);
+    }
+    let angles = &mut angles[..rig.bones.len()];
+    forward(rig, angles, out);
+    // An explicit wrist target owns the wrist; motion parameters cannot pull it away.
+    for target in &rig.ik {
+        arm_ik::solve_wrist(rig, target, angles, out);
+    }
+    true
+}
 
 pub fn evaluate_ik(rig: &SkeletonRig) -> SkeletonPose {
     let mut angles: Vec<_> = rig.bones.iter().map(|b| b.rotation).collect();
@@ -13,6 +47,9 @@ pub fn evaluate_ik(rig: &SkeletonRig) -> SkeletonPose {
             let error = length(sub(pose[tip].tail, target.target));
             largest = largest.max(error);
             if error <= 0.25 {
+                continue;
+            }
+            if arm_ik::solve_wrist(rig, target, &mut angles, &mut pose) {
                 continue;
             }
             let mut id = Some(tip);
@@ -33,7 +70,7 @@ pub fn evaluate_ik(rig: &SkeletonRig) -> SkeletonPose {
                     if iteration == 0 && depth == 0 && target.chain_len > 1 && delta.abs() < 1e-5 {
                         delta = 0.18;
                     }
-                    let next = rig.bones[i].clamp(angles[i] + delta);
+                    let next = arm_constraints::constrain_driver(rig, i, angles[i], delta);
                     if (next - angles[i]).abs() > 1e-6 {
                         angles[i] = next;
                         forward(rig, &angles, &mut pose);
@@ -79,5 +116,30 @@ mod tests {
         rig.bones[0].min_angle = 0.;
         rig.bones[0].max_angle = 0.;
         assert!(evaluate_ik(&rig)[0].angle.abs() < 1e-5);
+    }
+
+    #[test]
+    fn parameter_drivers_articulate_parent_child_arm_chain() {
+        let mut rig = SkeletonRig::default();
+        let mut upper = TreeBone::new("右上臂".into(), None, [100., 100.], [100., 200.]);
+        upper.driver = Some(BoneParamDriver::new("ParamArmR", 1.2, -0.4));
+        let mut forearm = TreeBone::new("右前臂".into(), Some(0), [100., 200.], [100., 300.]);
+        forearm.driver = Some(BoneParamDriver::new("ParamElbowR", 1.6, -1.2));
+        let mut hand = TreeBone::new("右手".into(), Some(1), [100., 300.], [100., 360.]);
+        hand.driver = Some(BoneParamDriver::symmetric("ParamWristR", 0.6));
+        rig.bones.extend([upper, forearm, hand]);
+
+        let authored = evaluate_ik(&rig);
+        let mut params = Live2DParams::default();
+        params.set("ParamArmR", 0.5);
+        params.set("ParamElbowR", 0.5);
+        params.set("ParamWristR", 0.5);
+        let mut pose = Vec::new();
+        assert!(evaluate_driven_pose(&rig, &authored, &params, &mut pose));
+        assert!((pose[0].angle - 0.6).abs() < 1e-4);
+        assert!((pose[1].angle - 1.4).abs() < 1e-4);
+        assert!((pose[2].angle - 1.7).abs() < 1e-4);
+        assert!(length(sub(pose[1].head, pose[0].tail)) < 1e-4);
+        assert!(length(sub(pose[2].head, pose[1].tail)) < 1e-4);
     }
 }

@@ -1,6 +1,7 @@
 //! Shared 2D skeleton authoring data, automatic skinning weights, and rig templates.
 mod core;
 mod template;
+mod template_parts;
 mod weights;
 
 pub use core::*;

@@ -434,6 +434,7 @@ fn output_tab(controller: AppController, ui: WorkbenchSignals) -> impl IntoEleme
     let cam_ctrl = controller.clone();
     let pet_open_ctrl = controller.clone();
     let pet_src_ctrl = controller.clone();
+    let obs_ctrl = controller.clone();
     let studio_c = controller.clone();
     let green_c = controller.clone();
     let pet_c = controller;
@@ -534,6 +535,7 @@ fn output_tab(controller: AppController, ui: WorkbenchSignals) -> impl IntoEleme
                         )),
                 ),
         )
+        .child(super::obs_card::obs_output_card(obs_ctrl, ui))
         .child(
             panel_card()
                 .p(px(8.0))

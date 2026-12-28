@@ -9,7 +9,7 @@ use std::{
 use avatar_asset::live2d::{LoadedLive2DRig, load_live2d_rig_from_path};
 use avatar_core::{
     Live2DDeformState, Live2DFrameOutput, Live2DInputOwner, Live2DParams, Live2DSceneState,
-    Live2DTrackingMode, RenderDimension, SceneState,
+    Live2DTrackingMode, ObsBackdropMode, RenderDimension, SceneState,
     live2d::{HeadRangeConfig, MotionClip, PhysicsChainSpec, manifest::HairPhysicsTuning},
 };
 use avatar_render_engine::{
@@ -84,29 +84,52 @@ pub enum RenderSurfaceMode {
     TransparentPet,
     /// Embedded live 3D-to-2D Render Preview viewport inside the 3D Render Properties panel.
     Preview3D2D,
+    /// Clean dedicated OBS broadcast output surface supporting both 2D Live2D and 3D-to-2D
+    /// with transparent (`alpha = 0`) or chroma-green backdrop and zero editor chrome.
+    ObsBroadcast,
 }
 
 impl RenderSurfaceMode {
-    fn drives_live2d(self, owner: Live2DInputOwner, pet_dim: RenderDimension) -> bool {
+    fn drives_live2d(
+        self,
+        owner: Live2DInputOwner,
+        workspace_dim: RenderDimension,
+        pet_dim: RenderDimension,
+    ) -> bool {
         match (self, owner) {
-            (Self::Studio, Live2DInputOwner::Studio) => true,
+            (Self::Studio, Live2DInputOwner::Studio) => workspace_dim == RenderDimension::Mode2D,
             // When the desktop pet outputs 3D-to-2D, Studio retains 2D Live2D ownership.
-            (Self::Studio, Live2DInputOwner::DesktopPet) => pet_dim != RenderDimension::Mode2D,
+            (Self::Studio, Live2DInputOwner::DesktopPet) => {
+                workspace_dim == RenderDimension::Mode2D && pet_dim != RenderDimension::Mode2D
+            }
             (Self::TransparentPet, Live2DInputOwner::DesktopPet) => {
                 pet_dim == RenderDimension::Mode2D
+            }
+            // OBS mirrors the live character without stealing ownership, and only steps 2D
+            // simulation when neither Studio nor an active 2D pet is currently driving 2D.
+            (Self::ObsBroadcast, owner) => {
+                let studio_drives_2d = workspace_dim == RenderDimension::Mode2D
+                    && (owner == Live2DInputOwner::Studio || pet_dim != RenderDimension::Mode2D);
+                let pet_drives_2d =
+                    owner == Live2DInputOwner::DesktopPet && pet_dim == RenderDimension::Mode2D;
+                !studio_drives_2d && !pet_drives_2d
             }
             _ => false,
         }
     }
 
-    /// The passive viewport displays the same scene's editable parameters, not
-    /// the other window's transient mouse/physics animation. No second scene.
+    /// The passive Studio viewport displays editable parameters while the 2D pet owns live motion.
+    /// OBS always broadcasts the live evaluated parameters.
     fn live2d_preview(
         self,
         state: &Live2DSceneState,
+        workspace_dim: RenderDimension,
         pet_dim: RenderDimension,
     ) -> (Live2DParams, f32, bool) {
-        let drives = self.drives_live2d(state.input_owner, pet_dim);
+        if self == Self::ObsBroadcast {
+            return (state.params.clone(), state.elapsed_sec, false);
+        }
+        let drives = self.drives_live2d(state.input_owner, workspace_dim, pet_dim);
         if drives {
             (state.params.clone(), state.elapsed_sec, false)
         } else {
@@ -300,17 +323,26 @@ impl StageRenderer for AvatarRenderPipeline {
         };
 
         let is_pet = self.surface_mode == RenderSurfaceMode::TransparentPet;
+        let is_obs = self.surface_mode == RenderSurfaceMode::ObsBroadcast;
         let is_preview_3d = self.surface_mode == RenderSurfaceMode::Preview3D2D;
-        let pet_dim = guard.pet_output_source.resolved_dimension(guard.dimension);
+        let workspace_dim = guard.dimension;
+        let pet_dim = guard.pet_output_source.resolved_dimension(workspace_dim);
+        let obs_dim = guard.obs_channel.source.resolved_dimension(workspace_dim);
+        let obs_backdrop = guard.obs_channel.backdrop;
+        let pet_active = guard.live2d.input_owner == Live2DInputOwner::DesktopPet;
         let dimension = if is_pet {
             pet_dim
+        } else if is_obs {
+            obs_dim
         } else if is_preview_3d {
             RenderDimension::Mode3D
         } else {
-            guard.dimension
+            workspace_dim
         };
         if dimension == RenderDimension::Mode2D
-            && self.surface_mode.drives_live2d(guard.live2d.input_owner, pet_dim)
+            && self
+                .surface_mode
+                .drives_live2d(guard.live2d.input_owner, workspace_dim, pet_dim)
         {
             let enable_idle = guard.auto_idle;
             guard.params.step_idle(dt_secs, enable_idle);
@@ -320,7 +352,17 @@ impl StageRenderer for AvatarRenderPipeline {
         }
 
         let mut timeline_finished = false;
-        if dimension == RenderDimension::Mode3D && !is_preview_3d && !is_pet {
+        let drives_3d_timeline = dimension == RenderDimension::Mode3D
+            && match self.surface_mode {
+                RenderSurfaceMode::Studio => true,
+                RenderSurfaceMode::TransparentPet => workspace_dim != RenderDimension::Mode3D,
+                RenderSurfaceMode::ObsBroadcast => {
+                    workspace_dim != RenderDimension::Mode3D
+                        && !(pet_active && pet_dim == RenderDimension::Mode3D)
+                }
+                RenderSurfaceMode::Preview3D2D => false,
+            };
+        if drives_3d_timeline {
             let was_playing = guard
                 .scene3d
                 .motion
@@ -336,14 +378,30 @@ impl StageRenderer for AvatarRenderPipeline {
                     .as_ref()
                     .is_some_and(|m| m.playback.playing());
         }
+        let obs_clear = match obs_backdrop {
+            ObsBackdropMode::Transparent => wgpu::Color::TRANSPARENT,
+            ObsBackdropMode::ChromaGreen => wgpu::Color {
+                r: 0.0,
+                g: 0.69,
+                b: 0.25,
+                a: 1.0,
+            },
+        };
         let clear = if is_pet {
             wgpu::Color::TRANSPARENT
+        } else if is_obs {
+            obs_clear
         } else {
             clear_color_for_scene(&guard)
         };
-        // Mode 4 disables procedural grid/checkerboard so transparent windows receive true alpha=0 pixels.
+        // Mode 4 disables procedural grid/checkerboard for transparent output; Mode 3 is clean chroma green.
         let bg_mode = if is_pet {
             4
+        } else if is_obs {
+            match obs_backdrop {
+                ObsBackdropMode::Transparent => 4,
+                ObsBackdropMode::ChromaGreen => 3,
+            }
         } else {
             guard.background.as_index()
         };
@@ -351,20 +409,22 @@ impl StageRenderer for AvatarRenderPipeline {
 
         match dimension {
             RenderDimension::Mode2D => {
-                let (zoom, offset) = if is_pet {
+                let (zoom, offset) = if is_pet || is_obs {
                     (0.96, [0.0, 0.0])
                 } else {
                     (guard.zoom, guard.offset)
                 };
                 let (live2d_params, elapsed_sec, passive_preview) =
-                    self.surface_mode.live2d_preview(&guard.live2d, pet_dim);
+                    self.surface_mode
+                        .live2d_preview(&guard.live2d, workspace_dim, pet_dim);
                 let head9axis = guard.live2d.head9axis_enabled;
-                let show_wireframe = !is_pet && guard.live2d.show_wireframe;
+                let show_wireframe = !is_pet && !is_obs && guard.live2d.show_wireframe;
                 let layer_rev = guard.live2d.layer_revision;
                 let bones = guard.live2d.bones.clone();
                 let skeleton = guard.live2d.skeleton.clone();
+                let skeleton_authored = guard.live2d.skeleton_authored.clone();
                 let skeleton_pose = if passive_preview {
-                    guard.live2d.skeleton_authored.clone()
+                    skeleton_authored.clone()
                 } else {
                     guard.live2d.skeleton_pose.clone()
                 };
@@ -444,9 +504,10 @@ impl StageRenderer for AvatarRenderPipeline {
                             &skeleton,
                             &mut self.live2d_frame,
                         );
-                        deformer.apply_shared_skeleton(
+                        deformer.apply_shared_skeleton_with_authored(
                             &skeleton,
                             &skeleton_pose,
+                            &skeleton_authored,
                             &mut self.live2d_frame,
                         );
                         self.last_bones = bones;
@@ -580,6 +641,9 @@ impl StageRenderer for AvatarRenderPipeline {
                             &lights,
                             &scene,
                         );
+                    } else if is_obs {
+                        // Clean OBS broadcast output: 3D-to-2D with transparent or chroma-green backdrop.
+                        p.render_preview_2d(ctx, encoder, surface, obs_clear, &lights, &scene);
                     } else if is_preview_3d {
                         p.render_preview_2d(ctx, encoder, surface, preview_clear, &lights, &scene);
                     } else {
@@ -653,24 +717,43 @@ mod ownership_tests {
         state.manual_params.set("ParamAngleX", 3.0);
         state.params.set("ParamAngleX", 22.0);
         state.elapsed_sec = 1.5;
-        let (studio, time, passive) = RenderSurfaceMode::Studio.live2d_preview(&state);
+        let (studio, time, passive) = RenderSurfaceMode::Studio.live2d_preview(
+            &state,
+            RenderDimension::Mode2D,
+            RenderDimension::Mode2D,
+        );
         assert_eq!(studio.get("ParamAngleX"), 22.0);
         assert_eq!(time, 1.5);
         assert!(!passive);
 
         state.input_owner = Live2DInputOwner::DesktopPet;
-        let (studio, time, passive) = RenderSurfaceMode::Studio.live2d_preview(&state);
+        let (studio, time, passive) = RenderSurfaceMode::Studio.live2d_preview(
+            &state,
+            RenderDimension::Mode2D,
+            RenderDimension::Mode2D,
+        );
         assert_eq!(studio.get("ParamAngleX"), 3.0);
         assert_eq!(time, 0.0);
         assert!(passive);
-        let (pet, _, passive) = RenderSurfaceMode::TransparentPet.live2d_preview(&state);
+        let (pet, _, passive) = RenderSurfaceMode::TransparentPet.live2d_preview(
+            &state,
+            RenderDimension::Mode2D,
+            RenderDimension::Mode2D,
+        );
         assert_eq!(pet.get("ParamAngleX"), 22.0);
         assert!(!passive);
+        let (obs, _, obs_passive) = RenderSurfaceMode::ObsBroadcast.live2d_preview(
+            &state,
+            RenderDimension::Mode2D,
+            RenderDimension::Mode2D,
+        );
+        assert_eq!(obs.get("ParamAngleX"), 22.0);
+        assert!(!obs_passive);
 
         state.params.set("ParamAngleX", -20.0);
         assert_eq!(
             RenderSurfaceMode::Studio
-                .live2d_preview(&state)
+                .live2d_preview(&state, RenderDimension::Mode2D, RenderDimension::Mode2D)
                 .0
                 .get("ParamAngleX"),
             3.0
@@ -678,7 +761,7 @@ mod ownership_tests {
         state.input_owner = Live2DInputOwner::Studio;
         assert_eq!(
             RenderSurfaceMode::Studio
-                .live2d_preview(&state)
+                .live2d_preview(&state, RenderDimension::Mode2D, RenderDimension::Mode2D)
                 .0
                 .get("ParamAngleX"),
             -20.0

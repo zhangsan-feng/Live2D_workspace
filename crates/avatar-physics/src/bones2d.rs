@@ -11,7 +11,6 @@ pub struct BonePhysics {
     previous: Option<f32>,
     velocity: f32,
     acceleration: f32,
-    time: f32,
 }
 
 impl BonePhysics {
@@ -73,10 +72,8 @@ impl BonePhysics {
         self.accumulator += dt;
         while self.accumulator >= STEP {
             self.accumulator -= STEP;
-            self.time += STEP;
-            let wind = (self.time * 1.9).sin() * 7.0 + (self.time * 3.7).sin() * 2.0;
             for chain in self.chains.values_mut() {
-                chain.step_fixed(STEP, self.acceleration, wind);
+                chain.step_fixed(STEP, self.acceleration, 0.0);
             }
         }
         for (id, chain) in &self.chains {

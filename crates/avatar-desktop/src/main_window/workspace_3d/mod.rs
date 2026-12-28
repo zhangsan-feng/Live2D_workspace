@@ -7,6 +7,7 @@ pub mod core;
 mod ik_panel;
 mod lighting_panel;
 mod materials_panel;
+mod obs_card;
 mod outliner;
 mod properties;
 mod properties_panels;

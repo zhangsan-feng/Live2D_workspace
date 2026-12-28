@@ -32,7 +32,7 @@ impl Default for PhysicsWorld {
 impl PhysicsWorld {
     pub fn new() -> Self {
         Self {
-            wind_strength: 0.35,
+            wind_strength: 0.0,
             hair_chain: PendulumChain::new("hair_primary", 3, PendulumConfig::default()),
             accumulator: 0.0,
             prev_head_x: 0.0,

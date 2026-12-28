@@ -48,6 +48,7 @@ pub(crate) struct HeadVertexCtx<'a> {
     pub cat_bounce: f32,
     pub lash_wiggle: f32,
     pub skip_prop_hand: bool,
+    pub suppress_arm_ffd: bool,
     pub pendant_plumb: bool,
     pub pendant_mode: Option<PartGripMode>,
     pub pendant_root_delta: [f32; 2],
@@ -413,7 +414,11 @@ pub(crate) fn deform_head_or_prop_vertex(
         }
         PartRole::PropHand => {
             if !ctx.skip_prop_hand {
-                let swing = p.get(if ctx.is_left { "ParamArmL" } else { "ParamArmR" });
+                let swing = if ctx.suppress_arm_ffd {
+                    0.0
+                } else {
+                    p.get(if ctx.is_left { "ParamArmL" } else { "ParamArmR" })
+                };
                 let (rs, rc) = (swing * 0.14).sin_cos();
                 let r = rotate_2d_cos_sin(x, y, ctx.root_x, ctx.root_y, rc, rs);
                 [x, y] = kin.eval_body_point(

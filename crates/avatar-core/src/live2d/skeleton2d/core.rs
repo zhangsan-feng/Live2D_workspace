@@ -91,6 +91,52 @@ impl BoneSpringParams {
     }
 }
 
+/// Optional Live2D parameter driving a bone's local rotation (in radians).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BoneParamDriver {
+    pub param: String,
+    /// Local rotation delta (radians) when the parameter is `+1.0`.
+    pub positive_rad: f32,
+    /// Local rotation delta (radians) when the parameter is `-1.0`.
+    pub negative_rad: f32,
+}
+
+impl BoneParamDriver {
+    pub fn new(param: impl Into<String>, positive_rad: f32, negative_rad: f32) -> Self {
+        Self {
+            param: param.into(),
+            positive_rad,
+            negative_rad,
+        }
+    }
+
+    pub fn symmetric(param: impl Into<String>, max_rad: f32) -> Self {
+        Self::new(param, max_rad, -max_rad)
+    }
+
+    pub fn valid(&self) -> bool {
+        !self.param.is_empty()
+            && self.param.len() <= 64
+            && self.positive_rad.is_finite()
+            && self.negative_rad.is_finite()
+            && self.positive_rad.abs() <= PI
+            && self.negative_rad.abs() <= PI
+    }
+
+    /// Evaluates the local rotation offset for a normalized parameter value (`-1..=1`).
+    pub fn eval(&self, value: f32) -> f32 {
+        if !value.is_finite() || value.abs() < 1e-6 {
+            return 0.0;
+        }
+        let v = value.clamp(-1.0, 1.0);
+        if v >= 0.0 {
+            v * self.positive_rad
+        } else {
+            -v * self.negative_rad
+        }
+    }
+}
+
 fn default_true() -> bool {
     true
 }
@@ -115,6 +161,9 @@ pub struct TreeBone {
     /// Per-bone spring physics tuning when `dynamic` is enabled.
     #[serde(default)]
     pub spring: BoneSpringParams,
+    /// Optional Live2D parameter driving this bone's local rotation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver: Option<BoneParamDriver>,
 }
 
 impl TreeBone {
@@ -131,6 +180,7 @@ impl TreeBone {
             radius: 4.0,
             anchor: BoneAnchor::None,
             spring: BoneSpringParams::default(),
+            driver: None,
         }
     }
     pub fn clamp(&self, a: f32) -> f32 {
@@ -148,6 +198,7 @@ impl TreeBone {
             && (self.min_angle..=self.max_angle).contains(&self.rotation)
             && (0.0..=10000.0).contains(&self.radius)
             && self.spring.valid()
+            && self.driver.as_ref().is_none_or(BoneParamDriver::valid)
     }
 }
 
@@ -263,6 +314,28 @@ impl SkeletonRig {
         BoneAnchor::None
     }
 
+    /// Returns whether `bone` or any of its ancestors is driven by `param_id`.
+    pub fn bone_or_ancestor_driven_by(&self, mut bone: usize, param_id: &str) -> bool {
+        for _ in 0..=self.bones.len() {
+            let Some(b) = self.bones.get(bone) else {
+                return false;
+            };
+            if b.driver.as_ref().is_some_and(|d| d.param == param_id) {
+                return true;
+            }
+            let Some(parent) = b.parent else {
+                return false;
+            };
+            bone = parent;
+        }
+        false
+    }
+
+    /// Returns whether any bone in this skeleton is driven by a Live2D parameter.
+    pub fn has_param_drivers(&self) -> bool {
+        self.bones.iter().any(|b| b.driver.is_some())
+    }
+
     pub fn valid(&self) -> bool {
         let n = self.bones.len();
         n <= MAX_TREE_BONES
@@ -297,6 +370,17 @@ impl SkeletonRig {
     }
 }
 
+/// Transient camera projection for articulated limbs. Bind/authoring data and
+/// physical bone lengths remain in the original 2D skeleton.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BoneProjection {
+    pub rest_axis: Point,
+    pub along_scale: f32,
+    pub across_scale: f32,
+    /// Positive camera-facing depth in canvas pixels, used for draw ordering.
+    pub depth: f32,
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct BoneTransform {
     pub rest_head: Point,
@@ -304,10 +388,23 @@ pub struct BoneTransform {
     pub tail: Point,
     /// Global delta from bind orientation, not the rest orientation itself.
     pub angle: f32,
+    pub projection: Option<BoneProjection>,
 }
 impl BoneTransform {
+    pub fn transform_vector(self, v: Point) -> Point {
+        let v = if let Some(projection) = self.projection {
+            let axis = projection.rest_axis;
+            let normal = [-axis[1], axis[0]];
+            add(mul(axis, dot(v, axis) * projection.along_scale),
+                mul(normal, dot(v, normal) * projection.across_scale))
+        } else {
+            v
+        };
+        rotate(v, self.angle)
+    }
+
     pub fn transform(self, p: Point) -> Point {
-        add(self.head, rotate(sub(p, self.rest_head), self.angle))
+        add(self.head, self.transform_vector(sub(p, self.rest_head)))
     }
 }
 pub type SkeletonPose = Vec<BoneTransform>;
@@ -339,6 +436,7 @@ pub fn forward(rig: &SkeletonRig, angles: &[f32], out: &mut SkeletonPose) {
             head,
             tail,
             angle,
+            projection: None,
         };
         visited[i] = true;
     }

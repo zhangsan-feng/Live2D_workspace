@@ -74,8 +74,8 @@ pub enum Live2DInputOwner {
     DesktopPet,
 }
 
-/// Runtime-only output source rendered by the universal transparent Desktop Pet window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Runtime-only output source rendered by a 2D/3D output channel (Desktop Pet / OBS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum PetOutputSource {
     /// Follows the active workspace dimension (`Mode2D` -> Live2D, `Mode3D` -> 3D-to-2D).
     #[default]
@@ -84,6 +84,53 @@ pub enum PetOutputSource {
     Live2D,
     /// Always outputs the 3D scene rendered as a clean 2D transparent character.
     Scene3DAs2D,
+}
+
+/// Shared 2D/3D output source selector reused by Desktop Pet, OBS, and MCP channels.
+pub type ChannelOutputSource = PetOutputSource;
+
+/// Backdrop mode for the dedicated OBS broadcast output channel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum ObsBackdropMode {
+    /// True per-pixel alpha = 0 transparent output (OBS Window Capture with Allow Transparency).
+    #[default]
+    Transparent,
+    /// Standard chroma-key green screen (`#00B040`) with no editor grid.
+    ChromaGreen,
+}
+
+/// Unified runtime configuration for the OBS broadcast output channel (supports both 2D & 3D).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ObsChannelState {
+    pub active: bool,
+    pub source: ChannelOutputSource,
+    pub backdrop: ObsBackdropMode,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Default for ObsChannelState {
+    fn default() -> Self {
+        Self {
+            active: false,
+            source: ChannelOutputSource::FollowWorkspace,
+            backdrop: ObsBackdropMode::Transparent,
+            width: 1280,
+            height: 720,
+        }
+    }
+}
+
+impl ObsChannelState {
+    pub fn validated(self) -> Self {
+        Self {
+            active: self.active,
+            source: self.source,
+            backdrop: self.backdrop,
+            width: self.width.clamp(320, 3840),
+            height: self.height.clamp(240, 2160),
+        }
+    }
 }
 
 impl PetOutputSource {
@@ -182,6 +229,7 @@ impl Default for Live2DSceneState {
 pub struct SceneState {
     pub dimension: RenderDimension,
     pub pet_output_source: PetOutputSource,
+    pub obs_channel: ObsChannelState,
     pub display_mode: DisplayMode,
     pub background: BackgroundMode,
     pub auto_idle: bool,
@@ -201,6 +249,7 @@ impl Default for SceneState {
         Self {
             dimension: RenderDimension::Mode2D,
             pet_output_source: PetOutputSource::FollowWorkspace,
+            obs_channel: ObsChannelState::default(),
             display_mode: DisplayMode::Studio,
             background: BackgroundMode::WhiteGrid,
             auto_idle: true,

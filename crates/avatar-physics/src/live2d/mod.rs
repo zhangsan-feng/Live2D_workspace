@@ -3,7 +3,7 @@
 pub mod chains;
 pub mod engine;
 
-pub use chains::{MultiPendulumChain, default_physics_chains};
+pub use chains::{default_physics_chains, MultiPendulumChain};
 pub use engine::Live2DPhysicsEngine;
 
 #[cfg(test)]
@@ -31,6 +31,29 @@ mod tests {
             params.get("ParamHairSide2").abs() > 0.01,
             "hair side pendulum should deflect on head turn"
         );
+    }
+
+    #[test]
+    fn idle_physics3_has_no_breeze_but_skirt_reacts_to_body_motion() {
+        let mut engine = Live2DPhysicsEngine::new();
+        let mut params = Live2DParams::default();
+        let cfg = Live2DPhysicsConfig {
+            breath_enabled: false,
+            auto_blink: false,
+            led_pulse: false,
+            ..Default::default()
+        };
+        for _ in 0..600 {
+            engine.update(1.0 / 60.0, &mut params, &cfg, false);
+            for name in ["ParamSkirtSway", "ParamSkirtSway2", "ParamHairSide2"] {
+                assert!(params.get(name).abs() < 1e-5, "idle {name} is drifting");
+            }
+        }
+        params.set("ParamBodyAngleZ", 12.0);
+        for _ in 0..8 {
+            engine.update(1.0 / 60.0, &mut params, &cfg, false);
+        }
+        assert!(params.get("ParamSkirtSway").abs() > 0.01);
     }
 
     #[test]

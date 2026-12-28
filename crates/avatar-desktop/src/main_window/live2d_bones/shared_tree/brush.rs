@@ -52,7 +52,7 @@ pub(super) fn editor(
         .child(brush_setting("半径", radius, 0.05, 0.05, 1.0))
         .child(brush_setting("强度", strength, 0.1, 0.1, 1.0))
         .child(l2d_pill_button(
-            || "主视口绘制".into(),
+            || "主视角绘制".into(),
             move || ui.viewport.get() && ui.mode.get() == EditMode::Paint,
             move || {
                 ui.viewport.set(true);

@@ -44,6 +44,10 @@ pub enum SkeletonEdit {
         bone: usize,
         spring: BoneSpringParams,
     },
+    SetDriver {
+        bone: usize,
+        driver: Option<BoneParamDriver>,
+    },
     SetSuppressPhysics3(bool),
     Bind {
         layer: String,
@@ -208,6 +212,14 @@ pub fn edit_skeleton(rig: &mut SkeletonRig, edit: SkeletonEdit) -> Result<(), St
                 return Err("Invalid spring parameters".into());
             }
             bone_mut(rig, bone)?.spring = spring;
+        }
+        SetDriver { bone, driver } => {
+            if let Some(ref d) = driver
+                && !d.valid()
+            {
+                return Err("Invalid parameter driver".into());
+            }
+            bone_mut(rig, bone)?.driver = driver;
         }
         SetSuppressPhysics3(enabled) => {
             rig.suppress_overlapping_physics3 = enabled;

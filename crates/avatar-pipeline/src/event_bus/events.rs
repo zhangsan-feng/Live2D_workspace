@@ -11,6 +11,7 @@ pub enum PipelineTopic {
     Layers,
     Tracking,
     InputOwner,
+    ObsOutput,
     PoseActivity,
     Parameters,
     Motion,

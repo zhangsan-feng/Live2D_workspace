@@ -12,6 +12,8 @@ pub struct Live2DRuntimeDriver {
     physics: Live2DPhysicsEngine,
     bone_physics: avatar_physics::bones2d::BonePhysics,
     skeleton_physics: avatar_physics::skeleton2d::SkeletonPhysics,
+    driven_skeleton_pose: avatar_core::live2d::skeleton2d::SkeletonPose,
+    projected_skeleton_pose: avatar_core::live2d::skeleton2d::SkeletonPose,
     motion_player: Live2DMotionPlayer,
     yaw_limit: f32,
     smooth_ptr_x: f32,
@@ -32,6 +34,8 @@ impl Live2DRuntimeDriver {
             physics: Live2DPhysicsEngine::new(),
             bone_physics: Default::default(),
             skeleton_physics: Default::default(),
+            driven_skeleton_pose: Vec::new(),
+            projected_skeleton_pose: Vec::new(),
             motion_player: Live2DMotionPlayer::new(builtin_motion_clips()),
             yaw_limit: 30.0,
             smooth_ptr_x: 0.0,
@@ -182,13 +186,48 @@ impl Live2DRuntimeDriver {
                     "ParamBodyAngleZ",
                     (next.get("ParamBodyAngleZ") + idle_sway * 0.25).clamp(-12.0, 12.0),
                 );
+                if scene.auto_idle {
+                    let breath_wave = (t * 1.15).sin();
+                    let arm_r = (next.get("ParamArmR")
+                        + 0.045
+                        + (t * 0.68 + 0.3).sin() * 0.045
+                        + breath_wave * 0.02)
+                        .clamp(-1.0, 1.0);
+                    let arm_l = (next.get("ParamArmL")
+                        + 0.045
+                        + (t * 0.62 + 1.85).sin() * 0.045
+                        + breath_wave * 0.02)
+                        .clamp(-1.0, 1.0);
+                    let elbow_r = (next.get("ParamElbowR")
+                        + 0.08
+                        + (t * 0.68 - 0.35).sin() * 0.055)
+                        .clamp(-1.0, 1.0);
+                    let elbow_l = (next.get("ParamElbowL")
+                        + 0.08
+                        + (t * 0.62 + 1.2).sin() * 0.055)
+                        .clamp(-1.0, 1.0);
+                    let wrist_r = (next.get("ParamWristR") + (t * 0.85 + 0.5).sin() * 0.09)
+                        .clamp(-1.0, 1.0);
+                    let wrist_l = (next.get("ParamWristL") + (t * 0.81 + 2.1).sin() * 0.09)
+                        .clamp(-1.0, 1.0);
+                    next.set("ParamArmR", arm_r);
+                    next.set("ParamArmL", arm_l);
+                    next.set("ParamElbowR", elbow_r);
+                    next.set("ParamElbowL", elbow_l);
+                    next.set("ParamWristR", wrist_r);
+                    next.set("ParamWristL", wrist_l);
+                }
                 if mode == Live2DTrackingMode::SystemInput {
                     let input = scene.live2d.input.system;
                     if input.keyboard_active {
                         next.set("ParamArmL", 0.45);
+                        next.set("ParamElbowL", 0.55);
+                        next.set("ParamWristL", 0.25);
                     }
                     if input.mouse_pressed {
                         next.set("ParamArmR", 0.45);
+                        next.set("ParamElbowR", 0.55);
+                        next.set("ParamWristR", 0.25);
                     }
                 }
                 allow_auto_blink = true;
@@ -248,15 +287,31 @@ impl Live2DRuntimeDriver {
         let head =
             (next.get("ParamAngleX") + next.get("ParamBodyAngleX") + next.get("ParamAngleZ"))
                 .to_radians();
-        if let Some(pose) = self.skeleton_physics.step(
+        let driven = crate::skeleton2d::evaluate_driven_pose(
             &skeleton.skeleton,
             &skeleton.skeleton_authored,
-            dt,
-            head,
-            phys_cfg.enabled,
-        ) {
-            if skeleton.skeleton_pose.as_ref() != pose {
-                std::sync::Arc::make_mut(&mut skeleton.skeleton_pose).clone_from(pose);
+            &next,
+            &mut self.driven_skeleton_pose,
+        );
+        let base_pose = if driven {
+            self.driven_skeleton_pose.as_slice()
+        } else {
+            skeleton.skeleton_authored.as_slice()
+        };
+        let simulated = self.skeleton_physics.step(
+            &skeleton.skeleton, base_pose, dt, head, phys_cfg.enabled,
+        );
+        if simulated.is_some() || driven {
+            let live = simulated.map_or(base_pose, |pose| pose.as_slice());
+            self.projected_skeleton_pose.clear();
+            self.projected_skeleton_pose.extend_from_slice(live);
+            crate::skeleton2d::project_front_arms(
+                &skeleton.skeleton, &skeleton.skeleton_authored, &next,
+                &mut self.projected_skeleton_pose,
+            );
+            if skeleton.skeleton_pose.as_ref() != &self.projected_skeleton_pose {
+                std::sync::Arc::make_mut(&mut skeleton.skeleton_pose)
+                    .clone_from(&self.projected_skeleton_pose);
             }
         } else {
             skeleton.skeleton_pose = skeleton.skeleton_authored.clone();

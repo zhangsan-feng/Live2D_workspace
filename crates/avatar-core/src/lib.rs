@@ -36,6 +36,6 @@ pub use mesh2d::{
 pub use params::AvatarParams;
 pub use rig::{PrototypeScene, build_prototype_scene};
 pub use scene::{
-    BackgroundMode, DisplayMode, Live2DInputOwner, Live2DSceneState, PetOutputSource,
-    RenderDimension, SceneState,
+    BackgroundMode, ChannelOutputSource, DisplayMode, Live2DInputOwner, Live2DSceneState,
+    ObsBackdropMode, ObsChannelState, PetOutputSource, RenderDimension, SceneState,
 };

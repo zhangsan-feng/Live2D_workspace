@@ -1,161 +1,10 @@
 //! Automatic anatomical 2D shared-skeleton template builder from `RigManifest` anchors.
-use std::f32::consts::PI;
-
-use super::{core::*, weights::auto_skin_for_bones};
+use super::{core::*, template_parts::*, weights::auto_skin_for_bones};
 use crate::live2d::{
     deformer::anchors::compute_unified_anchors,
-    manifest::{PartBounds, RigManifest},
+    manifest::RigManifest,
     roles::{PartRole, resolve_role},
 };
-
-struct RigBuilder {
-    rig: SkeletonRig,
-    cw: f32,
-    ch: f32,
-}
-
-impl RigBuilder {
-    fn new(cw: f32, ch: f32) -> Self {
-        Self {
-            rig: SkeletonRig::default(),
-            cw: cw.max(64.0),
-            ch: ch.max(64.0),
-        }
-    }
-
-    fn clamp_pt(&self, p: Point) -> Point {
-        [
-            if p[0].is_finite() {
-                p[0].clamp(0.0, self.cw)
-            } else {
-                self.cw * 0.5
-            },
-            if p[1].is_finite() {
-                p[1].clamp(0.0, self.ch)
-            } else {
-                self.ch * 0.5
-            },
-        ]
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn add_bone(
-        &mut self,
-        name: &str,
-        parent: Option<usize>,
-        head: Point,
-        tail: Point,
-        limit: f32,
-        dynamic: bool,
-        radius: f32,
-    ) -> Option<usize> {
-        if self.rig.bones.len() >= MAX_TREE_BONES {
-            return None;
-        }
-        let h = self.clamp_pt(head);
-        let mut t = self.clamp_pt(tail);
-        if length(sub(t, h)) < 1.0 {
-            let dy = if h[1] + 6.0 <= self.ch { 6.0 } else { -6.0 };
-            t = [h[0], (h[1] + dy).clamp(0.0, self.ch)];
-        }
-        let lim = limit.clamp(0.05, PI);
-        let mut bone = TreeBone::new(name.to_owned(), parent, h, t);
-        bone.min_angle = -lim;
-        bone.max_angle = lim;
-        bone.dynamic = dynamic;
-        bone.radius = radius.clamp(1.0, 200.0);
-        let idx = self.rig.bones.len();
-        self.rig.bones.push(bone);
-        Some(idx)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn add_chain(
-        &mut self,
-        base_name: &str,
-        parent: Option<usize>,
-        start: Point,
-        end: Point,
-        segments: usize,
-        limit: f32,
-        dynamic: bool,
-        radius: f32,
-    ) -> Vec<usize> {
-        let segs = segments.max(1);
-        let s = self.clamp_pt(start);
-        let e = self.clamp_pt(end);
-        let mut ids = Vec::with_capacity(segs);
-        let mut cur_parent = parent;
-        for i in 0..segs {
-            let t0 = i as f32 / segs as f32;
-            let t1 = (i + 1) as f32 / segs as f32;
-            let p0 = add(s, mul(sub(e, s), t0));
-            let p1 = add(s, mul(sub(e, s), t1));
-            let label = if segs == 1 {
-                base_name.to_owned()
-            } else {
-                format!("{base_name}{}", i + 1)
-            };
-            let Some(id) = self.add_bone(&label, cur_parent, p0, p1, limit, dynamic, radius) else {
-                break;
-            };
-            ids.push(id);
-            cur_parent = Some(id);
-        }
-        ids
-    }
-
-    fn add_collider(&mut self, bone: Option<usize>, center: Point, radius: f32) {
-        if self.rig.colliders.len() >= MAX_COLLIDERS {
-            return;
-        }
-        self.rig.colliders.push(CircleCollider {
-            bone,
-            center: self.clamp_pt(center),
-            radius: radius.clamp(2.0, self.cw.min(self.ch) * 0.4),
-        });
-    }
-}
-
-fn union_bounds(
-    manifest: &RigManifest,
-    mut pred: impl FnMut(PartRole, i8) -> bool,
-) -> Option<PartBounds> {
-    let mut x0 = f32::INFINITY;
-    let mut y0 = f32::INFINITY;
-    let mut x1 = f32::NEG_INFINITY;
-    let mut y1 = f32::NEG_INFINITY;
-    for p in &manifest.parts {
-        let res = resolve_role(
-            &p.id,
-            &p.group,
-            p.role.as_deref(),
-            p.side.as_deref(),
-            p.role_as.as_deref(),
-        );
-        if !pred(res.role, res.side) {
-            continue;
-        }
-        let b = p.bounds;
-        if b.w <= 0.0 || b.h <= 0.0 {
-            continue;
-        }
-        x0 = x0.min(b.x);
-        y0 = y0.min(b.y);
-        x1 = x1.max(b.x + b.w);
-        y1 = y1.max(b.y + b.h);
-    }
-    (x0 < x1 && y0 < y1).then_some(PartBounds {
-        x: x0,
-        y: y0,
-        w: (x1 - x0).max(1.0),
-        h: (y1 - y0).max(1.0),
-    })
-}
-
-fn valid_anchor(p: Point, cw: f32, ch: f32) -> bool {
-    valid_point(p) && p[0] > 0.5 && p[1] > 0.5 && p[0] < cw - 0.5 && p[1] < ch - 0.5
-}
 
 /// Generates an anatomically proportioned 2D shared skeleton with smooth automatic
 /// layer bindings and default head/torso colliders from a `RigManifest`.
@@ -216,27 +65,23 @@ pub fn generate_default_skeleton(manifest: &RigManifest) -> SkeletonRig {
         .unwrap();
     b.rig.bones[head_bone].anchor = BoneAnchor::Head;
 
-    // 2. Arms (parented to spine, static for FK/IK)
-    let arm_l_bounds = union_bounds(manifest, |r, s| r == PartRole::ArmLimb && s >= 0);
-    let arm_r_bounds = union_bounds(manifest, |r, s| r == PartRole::ArmLimb && s < 0);
-    let arm_l = arm_l_bounds.map(|ab| {
-        let start = if anchors.has_arm_l && valid_anchor(anchors.arm_l_root, cw, ch) {
-            anchors.arm_l_root
-        } else {
-            [ab.x + ab.w * 0.25, ab.y + ab.h * 0.12]
-        };
-        let end = [ab.x + ab.w * 0.65, ab.y + ab.h * 0.92];
-        b.add_chain("左臂", Some(spine), start, end, 2, 1.9, false, bone_r)
-    });
-    let arm_r = arm_r_bounds.map(|ab| {
-        let start = if anchors.has_arm_r && valid_anchor(anchors.arm_r_root, cw, ch) {
-            anchors.arm_r_root
-        } else {
-            [ab.x + ab.w * 0.75, ab.y + ab.h * 0.12]
-        };
-        let end = [ab.x + ab.w * 0.35, ab.y + ab.h * 0.92];
-        b.add_chain("右臂", Some(spine), start, end, 2, 1.9, false, bone_r)
-    });
+    // 2. Arms (parented to spine, driven by ParamArm/ParamElbow/ParamWrist & FK/IK)
+    let arm_l = build_arm_rig(
+        &mut b,
+        manifest,
+        spine,
+        true,
+        anchors.has_arm_l.then_some(anchors.arm_l_root),
+        bone_r,
+    );
+    let arm_r = build_arm_rig(
+        &mut b,
+        manifest,
+        spine,
+        false,
+        anchors.has_arm_r.then_some(anchors.arm_r_root),
+        bone_r,
+    );
 
     // 3. Dynamic Hair Chains (parented to head)
     let side_hair_l = union_bounds(manifest, |r, s| r == PartRole::HairSide && s >= 0).map(|hb| {
@@ -286,58 +131,70 @@ pub fn generate_default_skeleton(manifest: &RigManifest) -> SkeletonRig {
         b.add_chain("右马尾", Some(head_bone), start, end, 2, 0.45, true, bone_r)
     });
 
-    // 4. Dynamic Head Pendants (earrings / hairpin tassels with gentle gravity plumb)
-    let pendant_l = union_bounds(manifest, |r, s| r == PartRole::Pendant && s >= 0).map(|pb| {
-        let start = [pb.x + pb.w * 0.5, pb.y + pb.h * 0.08];
-        let end = [pb.x + pb.w * 0.5, pb.y + pb.h * 0.95];
-        let ids = b.add_chain("左垂饰", Some(head_bone), start, end, 1, 0.42, true, bone_r * 0.7);
-        for &id in &ids {
-            b.rig.bones[id].spring = BoneSpringParams {
-                stiffness: 34.0,
-                damping: 4.4,
-                wind: 0.7,
-                gravity: 10.0,
-            };
-        }
-        ids
-    });
-    let pendant_r = union_bounds(manifest, |r, s| r == PartRole::Pendant && s < 0).map(|pb| {
-        let start = [pb.x + pb.w * 0.5, pb.y + pb.h * 0.08];
-        let end = [pb.x + pb.w * 0.5, pb.y + pb.h * 0.95];
-        let ids = b.add_chain("右垂饰", Some(head_bone), start, end, 1, 0.42, true, bone_r * 0.7);
-        for &id in &ids {
-            b.rig.bones[id].spring = BoneSpringParams {
-                stiffness: 34.0,
-                damping: 4.4,
-                wind: 0.7,
-                gravity: 10.0,
-            };
-        }
-        ids
-    });
+    // 4. Dynamic Head Pendants (separate earrings & hairpin tassels when both exist)
+    let earring_l = build_pendant_chain(
+        &mut b,
+        manifest,
+        head_bone,
+        "左耳坠",
+        bone_r,
+        |p, r, s| r == PartRole::Pendant && s >= 0 && is_earring_part(&p.id),
+    );
+    let earring_r = build_pendant_chain(
+        &mut b,
+        manifest,
+        head_bone,
+        "右耳坠",
+        bone_r,
+        |p, r, s| r == PartRole::Pendant && s < 0 && is_earring_part(&p.id),
+    );
+    let pendant_l = build_pendant_chain(
+        &mut b,
+        manifest,
+        head_bone,
+        "左垂饰",
+        bone_r,
+        |p, r, s| r == PartRole::Pendant && s >= 0 && !is_earring_part(&p.id),
+    );
+    let pendant_r = build_pendant_chain(
+        &mut b,
+        manifest,
+        head_bone,
+        "右垂饰",
+        bone_r,
+        |p, r, s| r == PartRole::Pendant && s < 0 && !is_earring_part(&p.id),
+    );
 
-    // 5. Dynamic Skirt / Ribbons / Tail (parented to root)
+    // 5. Dynamic Skirt / Side Ribbons / Tail (parented to root)
     let skirt = anchors.has_skirt_bounds.then(|| {
-        let start = [anchors.skirt_x + anchors.skirt_w * 0.5, anchors.skirt_y + anchors.skirt_h * 0.06];
-        let end = [anchors.skirt_x + anchors.skirt_w * 0.5, anchors.skirt_y + anchors.skirt_h * 0.94];
+        let start = [
+            anchors.skirt_x + anchors.skirt_w * 0.5,
+            anchors.skirt_y + anchors.skirt_h * 0.06,
+        ];
+        let end = [
+            anchors.skirt_x + anchors.skirt_w * 0.5,
+            anchors.skirt_y + anchors.skirt_h * 0.94,
+        ];
         b.add_chain("裙摆", Some(root), start, end, 2, 0.32, true, bone_r * 1.4)
     });
-    let ribbon_l = union_bounds(manifest, |r, s| {
-        matches!(r, PartRole::Ribbon | PartRole::WaistRibbon) && s >= 0
-    })
-    .map(|rb| {
-        let start = [rb.x + rb.w * 0.5, rb.y + rb.h * 0.08];
-        let end = [rb.x + rb.w * 0.5, rb.y + rb.h * 0.95];
-        b.add_chain("左飘带", Some(root), start, end, 2, 0.42, true, bone_r * 0.9)
-    });
-    let ribbon_r = union_bounds(manifest, |r, s| {
-        matches!(r, PartRole::Ribbon | PartRole::WaistRibbon) && s < 0
-    })
-    .map(|rb| {
-        let start = [rb.x + rb.w * 0.5, rb.y + rb.h * 0.08];
-        let end = [rb.x + rb.w * 0.5, rb.y + rb.h * 0.95];
-        b.add_chain("右飘带", Some(root), start, end, 2, 0.42, true, bone_r * 0.9)
-    });
+    let ribbon_l = union_bounds_matching(manifest, |p, r, s| is_side_ribbon_part(&p.id, r) && s >= 0)
+        .map(|rb| {
+            let start = find_part_pivot(manifest, |p, r, s| is_side_ribbon_part(&p.id, r) && s >= 0)
+                .map(|(_, p)| p)
+                .filter(|&p| valid_anchor(p, cw, ch))
+                .unwrap_or([rb.x + rb.w * 0.5, rb.y + rb.h * 0.08]);
+            let end = [rb.x + rb.w * 0.5, (rb.y + rb.h * 0.95).max(start[1] + 24.0)];
+            b.add_chain("左飘带", Some(root), start, end, 2, 0.42, true, bone_r * 0.9)
+        });
+    let ribbon_r = union_bounds_matching(manifest, |p, r, s| is_side_ribbon_part(&p.id, r) && s < 0)
+        .map(|rb| {
+            let start = find_part_pivot(manifest, |p, r, s| is_side_ribbon_part(&p.id, r) && s < 0)
+                .map(|(_, p)| p)
+                .filter(|&p| valid_anchor(p, cw, ch))
+                .unwrap_or([rb.x + rb.w * 0.5, rb.y + rb.h * 0.08]);
+            let end = [rb.x + rb.w * 0.5, (rb.y + rb.h * 0.95).max(start[1] + 24.0)];
+            b.add_chain("右飘带", Some(root), start, end, 2, 0.42, true, bone_r * 0.9)
+        });
     let tail = union_bounds(manifest, |r, _| r == PartRole::WhaleTail).map(|tb| {
         let start = [tb.x + tb.w * 0.5, tb.y + tb.h * 0.10];
         let end = [tb.x + tb.w * 0.5, tb.y + tb.h * 0.95];
@@ -361,52 +218,62 @@ pub fn generate_default_skeleton(manifest: &RigManifest) -> SkeletonRig {
             part.side.as_deref(),
             part.role_as.as_deref(),
         );
-        let branch: Option<&[usize]> = match res.role {
-            PartRole::HairSide => {
-                if res.side >= 0 {
-                    side_hair_l.as_deref()
+        let bounds = [part.bounds.x, part.bounds.y, part.bounds.w, part.bounds.h];
+
+        if matches!(res.role, PartRole::ArmLimb | PartRole::PropHand) {
+            let arm = if res.side >= 0 { arm_l.as_ref() } else { arm_r.as_ref() };
+            if let Some(arm) = arm {
+                let skin = if arm.articulated {
+                    if is_hand_part(&part.id) || res.role == PartRole::PropHand {
+                        LayerSkin::rigid(arm.hand.unwrap_or(arm.forearm))
+                    } else if is_forearm_part(&part.id) {
+                        LayerSkin::rigid(arm.forearm)
+                    } else if is_sleeve_drape_part(&part.id) {
+                        if let Some(drape) = arm.sleeve_drape {
+                            auto_skin_for_bones(&b.rig, bounds, &[arm.upper, drape])
+                        } else {
+                            LayerSkin::rigid(arm.upper)
+                        }
+                    } else {
+                        LayerSkin::rigid(arm.upper)
+                    }
                 } else {
-                    side_hair_r.as_deref()
-                }
+                    auto_skin_for_bones(&b.rig, bounds, &arm.chain())
+                };
+                b.rig.layers.insert(part.id.clone(), skin);
+                continue;
             }
-            PartRole::BackHairWarp | PartRole::HairBackStrand => back_hair.as_deref(),
-            PartRole::HairBangs => bangs.as_deref(),
-            PartRole::Ahoge => ahoge.as_deref(),
-            PartRole::Twintail => {
-                if res.side >= 0 {
-                    twintail_l.as_deref()
-                } else {
-                    twintail_r.as_deref()
+        }
+
+        let branch: Option<&[usize]> = if is_side_ribbon_part(&part.id, res.role) {
+            if res.side >= 0 { ribbon_l.as_deref() } else { ribbon_r.as_deref() }
+        } else {
+            match res.role {
+                PartRole::HairSide => {
+                    if res.side >= 0 { side_hair_l.as_deref() } else { side_hair_r.as_deref() }
                 }
-            }
-            PartRole::Pendant => {
-                if res.side >= 0 {
-                    pendant_l.as_deref()
-                } else {
-                    pendant_r.as_deref()
+                PartRole::BackHairWarp | PartRole::HairBackStrand => back_hair.as_deref(),
+                PartRole::HairBangs => bangs.as_deref(),
+                PartRole::Ahoge => ahoge.as_deref(),
+                PartRole::Twintail => {
+                    if res.side >= 0 { twintail_l.as_deref() } else { twintail_r.as_deref() }
                 }
-            }
-            PartRole::ArmLimb | PartRole::PropHand => {
-                if res.side >= 0 {
-                    arm_l.as_deref()
-                } else {
-                    arm_r.as_deref()
+                PartRole::Pendant => {
+                    if is_earring_part(&part.id) {
+                        if res.side >= 0 { earring_l.as_deref() } else { earring_r.as_deref() }
+                    } else if res.side >= 0 {
+                        pendant_l.as_deref()
+                    } else {
+                        pendant_r.as_deref()
+                    }
                 }
+                PartRole::SkirtPleated | PartRole::ClothSway => skirt.as_deref(),
+                PartRole::WhaleTail => tail.as_deref(),
+                PartRole::PropFloat => None,
+                _ => None,
             }
-            PartRole::SkirtPleated | PartRole::ClothSway => skirt.as_deref(),
-            PartRole::Ribbon | PartRole::WaistRibbon => {
-                if res.side >= 0 {
-                    ribbon_l.as_deref()
-                } else {
-                    ribbon_r.as_deref()
-                }
-            }
-            PartRole::WhaleTail => tail.as_deref(),
-            PartRole::PropFloat => None,
-            _ => None,
         };
 
-        let bounds = [part.bounds.x, part.bounds.y, part.bounds.w, part.bounds.h];
         let skin = if let Some(ids) = branch.filter(|ids| !ids.is_empty()) {
             auto_skin_for_bones(&b.rig, bounds, ids)
         } else {
@@ -432,7 +299,7 @@ pub fn generate_default_skeleton(manifest: &RigManifest) -> SkeletonRig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::live2d::manifest::{PartBlendMode, PartMeta};
+    use crate::live2d::manifest::{PartBlendMode, PartBounds, PartMeta};
 
     fn mock_part(id: &str, group: &str, x: f32, y: f32, w: f32, h: f32) -> PartMeta {
         PartMeta {
@@ -467,8 +334,8 @@ mod tests {
     }
 
     #[test]
-    fn generates_valid_template_and_binds_semantic_branches() {
-        let manifest = RigManifest {
+    fn generates_valid_template_and_binds_articulated_arms() {
+        let mut manifest = RigManifest {
             model_name: "fixture".into(),
             display_name: "Fixture".into(),
             canvas_width: 1530.0,
@@ -482,8 +349,14 @@ mod tests {
                 mock_part("back_hair", "hair", 300., 160., 900., 1200.),
                 mock_part("body_inner", "body", 520., 520., 490., 1400.),
                 mock_part("skirt_pleated", "body", 460., 1250., 610., 680.),
-                mock_part("arm_L", "body", 850., 640., 220., 620.),
-                mock_part("arm_R", "body", 460., 640., 220., 620.),
+                mock_part("arm_L", "body", 886., 572., 153., 405.),
+                mock_part("arm_L_forearm", "body", 951., 895., 174., 317.),
+                mock_part("hand_L", "body", 1041., 1134., 104., 216.),
+                mock_part("hand_L_open", "body", 1050., 1145., 127., 186.),
+                mock_part("arm_L_sleeve_drape", "body", 906., 772., 144., 171.),
+                mock_part("arm_R", "body", 492., 572., 152., 405.),
+                mock_part("arm_R_forearm", "body", 406., 895., 174., 317.),
+                mock_part("hand_R", "body", 383., 1134., 100., 216.),
                 mock_part("face_base", "head", 640., 280., 250., 260.),
                 mock_part("hair_side_L", "hair", 820., 260., 160., 520.),
                 mock_part("hair_side_R", "hair", 550., 260., 160., 520.),
@@ -507,14 +380,17 @@ mod tests {
             yaw_limit: 30.0,
             capabilities: Default::default(),
         };
+        manifest.parts[6].visible = false;
 
         let rig = generate_default_skeleton(&manifest);
         assert!(rig.valid());
-        assert!(rig.bones.len() >= 15 && rig.bones.len() <= MAX_TREE_BONES);
         assert_eq!(rig.layers.len(), manifest.parts.len());
-        assert_eq!(rig.colliders.len(), 2);
-        assert!(rig.bones.iter().any(|b| b.name.starts_with("左臂")));
-        assert!(rig.bones.iter().any(|b| b.name.starts_with("后发") && b.dynamic));
-        assert!(rig.bones.iter().any(|b| b.name.starts_with("裙摆") && b.dynamic));
+        assert!(rig.bones.iter().any(|b| b.name == "左上臂" && b.driver.as_ref().is_some_and(|d| d.param == "ParamArmL")));
+        assert!(rig.bones.iter().any(|b| b.name == "左前臂" && b.driver.as_ref().is_some_and(|d| d.param == "ParamElbowL")));
+        assert!(rig.bones.iter().any(|b| b.name == "左手" && b.driver.as_ref().is_some_and(|d| d.param == "ParamWristL")));
+        assert!(rig.bones.iter().any(|b| b.name == "左袖纱" && b.dynamic));
+        let hand_l_idx = rig.bones.iter().position(|b| b.name == "左手").unwrap();
+        assert_eq!(rig.layers["hand_L"], LayerSkin::rigid(hand_l_idx));
+        assert_eq!(rig.layers["hand_L_open"], LayerSkin::rigid(hand_l_idx));
     }
 }

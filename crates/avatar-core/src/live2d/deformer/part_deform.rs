@@ -5,6 +5,7 @@ use super::{
     eye_gaze::EyeGlobeTransform,
     kinematics::{FrameKinematics, rotate_2d, rotate_2d_cos_sin},
     part_deform_head::{HeadVertexCtx, deform_head_or_prop_vertex},
+    shared_skin::AnchorFrame,
 };
 use crate::live2d::{
     grip_glue::{PartGridMeta, resolve_effective_grip_mode},
@@ -73,7 +74,7 @@ pub struct RuntimePart {
 
 /// Deforms one part's vertices and computes its live opacity & shader parameters.
 #[allow(clippy::too_many_arguments)]
-pub fn deform_single_part(
+pub(super) fn deform_single_part(
     part: &mut RuntimePart,
     p: &Live2DParams,
     manifest: &RigManifest,
@@ -81,6 +82,8 @@ pub fn deform_single_part(
     kin: &FrameKinematics,
     deformer_states: &[DeformerState],
     grip_target_visible: bool,
+    suppress_arm_ffd: bool,
+    arm_frame: Option<AnchorFrame>,
 ) {
     let role = part.role;
     let b = part.meta.bounds;
@@ -271,7 +274,11 @@ pub fn deform_single_part(
         )
     };
     let (arm_angle, live_sh, sh_roll) = if role == PartRole::ArmLimb {
-        let param = p.get(if is_left { "ParamArmL" } else { "ParamArmR" });
+        let param = if suppress_arm_ffd {
+            0.0
+        } else {
+            p.get(if is_left { "ParamArmL" } else { "ParamArmR" })
+        };
         let dir = if is_left { -1.0 } else { 1.0 };
         let sw = manifest.arm_swing;
         let follow_damp = 1.0 - part.meta.follow_body;
@@ -445,6 +452,7 @@ pub fn deform_single_part(
         cat_bounce,
         lash_wiggle,
         skip_prop_hand,
+        suppress_arm_ffd,
         pendant_plumb,
         pendant_mode,
         pendant_root_delta,
@@ -472,6 +480,11 @@ pub fn deform_single_part(
         let mut h9_local_set = false;
 
         match role {
+            PartRole::ArmLimb | PartRole::PropHand if arm_frame.is_some() => {
+                // The shared skeleton owns articulated motion. All arm layers
+                // start in one shoulder frame, without legacy limb sway.
+                [x, y] = arm_frame.unwrap().transform([x, y]);
+            }
             PartRole::BodyInner => {
                 if by0 < kin.neck_collar_y {
                     [x, y] = kin.apply_neck_deform(x, y);
@@ -655,7 +668,7 @@ pub fn deform_single_part(
         }
 
         // Apply whole-body camera shift / lean field.
-        if kin.body_shift.active {
+        if kin.body_shift.active && arm_frame.is_none() {
             let w = if role == PartRole::PropFloat { 0.45 } else { 1.0 };
             let (shifted, _) = kin.body_shift.project(x, y, w);
             x = shifted[0];

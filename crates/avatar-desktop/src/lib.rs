@@ -10,4 +10,4 @@ mod main_window;
 mod settings_window;
 mod theme;
 
-pub use external::{run, run_with_hooks, run_with_startup};
+pub use external::{ShellHooks, run, run_with_hooks, run_with_shell_hooks, run_with_startup};

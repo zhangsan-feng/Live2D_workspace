@@ -7,21 +7,25 @@ use avatar_tracking::OpenPoseFrame;
 use serde_json::{Value, json};
 
 pub fn tools() -> Value {
-    json!([
-        {"name":"scene_get","description":"Read the active scene and tracking settings","inputSchema":{"type":"object","properties":{}}},
-        {"name":"scene_dimension_set","description":"Switch the shared scene between 2D and 3D","inputSchema":{"type":"object","properties":{"dimension":{"type":"string","enum":["Mode2D","Mode3D"]}},"required":["dimension"]}},
-        {"name":"display_mode_set","description":"Set Studio, Broadcast or DesktopPet mode","inputSchema":{"type":"object","properties":{"mode":{"type":"string","enum":["Studio","Broadcast","DesktopPet"]}},"required":["mode"]}},
-        {"name":"camera_zoom","description":"Change zoom in the active 2D or 3D scene","inputSchema":{"type":"object","properties":{"steps":{"type":"number","minimum":-20,"maximum":20}},"required":["steps"]}},
-        {"name":"tracking_set","description":"Select the shared Live2D input mode","inputSchema":{"type":"object","properties":{"mode":{"type":"string","enum":["Cursor","SystemInput","Pose","Demo","Manual"]}},"required":["mode"]}},
-        {"name":"parameter_set","description":"Set a Live2D parameter and switch to manual tracking","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"value":{"type":"number"},"model_revision":{"type":"integer","minimum":0}},"required":["id","value"]}},
-        {"name":"expression_set","description":"Apply a Live2D expression preset","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"model_revision":{"type":"integer","minimum":0}},"required":["id"]}},
-        {"name":"motion_set","description":"Select a motion for the active model","inputSchema":{"type":"object","properties":{"index":{"type":"integer","minimum":0},"model_revision":{"type":"integer","minimum":0}},"required":["index"]}},
-        {"name":"tracking_settings_set","description":"Update pose hold, mirror, eye compensation, smoothing and sensitivity settings","inputSchema":{"type":"object","properties":{"hold_pose":{"type":"boolean"},"mirror":{"type":"boolean"},"eye_compensation":{"type":"boolean"},"smoothing":{"type":"number"},"pose_fps_limit":{"type":"integer","minimum":5,"maximum":120},"head_sensitivity":{"type":"number"},"eye_sensitivity":{"type":"number"},"mouth_sensitivity":{"type":"number"}},"additionalProperties":false}},
-        {"name":"tracking_calibrate","description":"Calibrate the current live pose or reset calibration","inputSchema":{"type":"object","properties":{"reset":{"type":"boolean"}}}},
-        {"name":"parameter_undo","description":"Undo one parameter editing transaction","inputSchema":{"type":"object","properties":{}}},
-        {"name":"parameter_redo","description":"Redo one parameter editing transaction","inputSchema":{"type":"object","properties":{}}},
-        {"name":"pose_submit","description":"Submit OpenPose BODY_25/Face70 JSON or normalized Live2D parameters while in Pose mode","inputSchema":{"type":"object","properties":{"openpose":{"type":"object"},"parameters":{"type":"object","additionalProperties":{"type":"number"}},"model_revision":{"type":"integer","minimum":0}},"oneOf":[{"required":["openpose"]},{"required":["parameters"]}]}}
-    ])
+    let mut list = vec![
+        json!({"name":"scene_get","description":"Read the active scene and tracking settings","inputSchema":{"type":"object","properties":{}}}),
+        json!({"name":"scene_dimension_set","description":"Switch the shared scene between 2D and 3D","inputSchema":{"type":"object","properties":{"dimension":{"type":"string","enum":["Mode2D","Mode3D"]}},"required":["dimension"]}}),
+        json!({"name":"display_mode_set","description":"Set Studio, Broadcast or DesktopPet mode","inputSchema":{"type":"object","properties":{"mode":{"type":"string","enum":["Studio","Broadcast","DesktopPet"]}},"required":["mode"]}}),
+        json!({"name":"camera_zoom","description":"Change zoom in the active 2D or 3D scene","inputSchema":{"type":"object","properties":{"steps":{"type":"number","minimum":-20,"maximum":20}},"required":["steps"]}}),
+        json!({"name":"tracking_set","description":"Select the shared Live2D input mode","inputSchema":{"type":"object","properties":{"mode":{"type":"string","enum":["Cursor","SystemInput","Pose","Demo","Manual"]}},"required":["mode"]}}),
+        json!({"name":"parameter_set","description":"Set a Live2D parameter and switch to manual tracking","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"value":{"type":"number"},"model_revision":{"type":"integer","minimum":0}},"required":["id","value"]}}),
+        json!({"name":"expression_set","description":"Apply a Live2D expression preset","inputSchema":{"type":"object","properties":{"id":{"type":"string"},"model_revision":{"type":"integer","minimum":0}},"required":["id"]}}),
+        json!({"name":"motion_set","description":"Select a motion for the active model","inputSchema":{"type":"object","properties":{"index":{"type":"integer","minimum":0},"model_revision":{"type":"integer","minimum":0}},"required":["index"]}}),
+        json!({"name":"tracking_settings_set","description":"Update pose hold, mirror, eye compensation, smoothing and sensitivity settings","inputSchema":{"type":"object","properties":{"hold_pose":{"type":"boolean"},"mirror":{"type":"boolean"},"eye_compensation":{"type":"boolean"},"smoothing":{"type":"number"},"pose_fps_limit":{"type":"integer","minimum":5,"maximum":120},"head_sensitivity":{"type":"number"},"eye_sensitivity":{"type":"number"},"mouth_sensitivity":{"type":"number"}},"additionalProperties":false}}),
+        json!({"name":"tracking_calibrate","description":"Calibrate the current live pose or reset calibration","inputSchema":{"type":"object","properties":{"reset":{"type":"boolean"}}}}),
+        json!({"name":"parameter_undo","description":"Undo one parameter editing transaction","inputSchema":{"type":"object","properties":{}}}),
+        json!({"name":"parameter_redo","description":"Redo one parameter editing transaction","inputSchema":{"type":"object","properties":{}}}),
+        json!({"name":"pose_submit","description":"Submit OpenPose BODY_25/Face70 JSON or normalized Live2D parameters while in Pose mode","inputSchema":{"type":"object","properties":{"openpose":{"type":"object"},"parameters":{"type":"object","additionalProperties":{"type":"number"}},"model_revision":{"type":"integer","minimum":0}},"oneOf":[{"required":["openpose"]},{"required":["parameters"]}]}}),
+    ];
+    list.extend(crate::skeleton2d::tool_schemas());
+    list.extend(crate::scene3d::tool_schemas());
+    list.extend(crate::channels::tool_schemas());
+    Value::Array(list)
 }
 
 pub fn dispatch(controller: &AppController, name: &str, args: Value) -> Result<Value, String> {
@@ -29,6 +33,15 @@ pub fn dispatch(controller: &AppController, name: &str, args: Value) -> Result<V
         args[key]
             .as_str()
             .ok_or_else(|| format!("Missing string: {key}"))
+    }
+    if let Some(res) = crate::skeleton2d::dispatch(controller, name, &args) {
+        return res;
+    }
+    if let Some(res) = crate::scene3d::dispatch(controller, name, &args) {
+        return res;
+    }
+    if let Some(res) = crate::channels::dispatch(controller, name, &args) {
+        return res;
     }
     let revision = match args.get("model_revision") {
         Some(value) => Some(value.as_u64().ok_or("Invalid model_revision")?),

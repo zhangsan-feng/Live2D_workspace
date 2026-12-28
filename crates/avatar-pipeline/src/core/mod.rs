@@ -9,6 +9,7 @@ pub use bones2d::BoneEdit;
 #[cfg(test)]
 mod events_tests;
 mod input;
+mod obs;
 mod parameter_edits;
 mod pose_activity;
 pub use parameter_edits::ParameterEdit;
@@ -95,6 +96,7 @@ pub struct AppController {
     live2d_meta: Arc<Mutex<Live2DUiMeta>>,
     gpu_metrics: Arc<GpuFrameMetrics>,
     pet_gpu_metrics: Arc<GpuFrameMetrics>,
+    obs_gpu_metrics: Arc<GpuFrameMetrics>,
     discovered_rigs: Arc<Vec<DiscoveredLive2DRig>>,
 }
 
@@ -127,6 +129,7 @@ impl AppController {
             live2d_meta: Arc::new(Mutex::new(Live2DUiMeta::default())),
             gpu_metrics: GpuFrameMetrics::new(),
             pet_gpu_metrics: GpuFrameMetrics::new(),
+            obs_gpu_metrics: GpuFrameMetrics::new(),
             discovered_rigs: Arc::new(discovered_rigs),
         }
     }
@@ -143,6 +146,7 @@ impl AppController {
     pub fn wake_gpu(&self) {
         self.gpu_metrics.wake();
         self.pet_gpu_metrics.wake();
+        self.obs_gpu_metrics.wake();
     }
 
     pub fn current_fps(&self) -> u32 {
@@ -199,11 +203,21 @@ impl AppController {
 
     fn build_shared_stepper(
         &self,
-        studio: bool,
+        surface_mode: RenderSurfaceMode,
     ) -> avatar_render_pipeline::orchestrator::SimulationStepper {
         let animation = Arc::clone(&self.animation);
         Box::new(move |_dt, scene| {
-            if studio && scene.dimension == avatar_core::RenderDimension::Mode3D {
+            let dim = match surface_mode {
+                RenderSurfaceMode::Studio => scene.dimension,
+                RenderSurfaceMode::TransparentPet => {
+                    scene.pet_output_source.resolved_dimension(scene.dimension)
+                }
+                RenderSurfaceMode::ObsBroadcast => {
+                    scene.obs_channel.source.resolved_dimension(scene.dimension)
+                }
+                RenderSurfaceMode::Preview3D2D => avatar_core::RenderDimension::Mode3D,
+            };
+            if dim == avatar_core::RenderDimension::Mode3D {
                 avatar_animation::motion3d::step(&mut scene.scene3d);
                 return;
             }
@@ -220,7 +234,7 @@ impl AppController {
             Arc::clone(&self.live2d_slot),
         )
         .with_surface_mode(RenderSurfaceMode::Studio)
-        .with_stepper(self.build_shared_stepper(true))
+        .with_stepper(self.build_shared_stepper(RenderSurfaceMode::Studio))
         .with_timeline_finished({
             let events = Arc::clone(&self.events);
             Box::new(move || events.publish(&[crate::PipelineTopic::Timeline3D]))
@@ -247,7 +261,7 @@ impl AppController {
             Arc::clone(&self.live2d_slot),
         )
         .with_surface_mode(RenderSurfaceMode::TransparentPet)
-        .with_stepper(self.build_shared_stepper(false));
+        .with_stepper(self.build_shared_stepper(RenderSurfaceMode::TransparentPet));
 
         NshGpuBridge::with_metrics(pipeline, Arc::clone(&self.pet_gpu_metrics))
     }

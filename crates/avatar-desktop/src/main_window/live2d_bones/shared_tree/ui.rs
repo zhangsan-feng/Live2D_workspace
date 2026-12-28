@@ -1,8 +1,8 @@
 //! Native shell only. Commands are serialized by the pipeline and executed off the UI thread.
 use super::super::super::{
-    WorkbenchSignals,
     live2d_inspector::{l2d_card, l2d_pill_button},
     widgets::*,
+    WorkbenchSignals,
 };
 use avatar_core::live2d::skeleton2d::*;
 use avatar_pipeline::{AppController, SkeletonEdit, SkeletonEditorSnapshot};
@@ -166,7 +166,7 @@ pub(crate) fn tab(controller: AppController, ui: WorkbenchSignals) -> impl IntoE
             );
             result.push(
                 l2d_pill_button(
-                    || "主视口骨骼编辑".into(),
+                    || "主视角骨骼编辑".into(),
                     move || ui.skeleton_ui.viewport.get(),
                     move || ui.skeleton_ui.viewport.update(|v| *v = !*v),
                 )
@@ -174,7 +174,7 @@ pub(crate) fn tab(controller: AppController, ui: WorkbenchSignals) -> impl IntoE
             );
             if ui.skeleton_ui.viewport.get() {
                 result.push(
-                    text("骨骼以绑定画布坐标显示；建议在中性姿态编辑。关闭视口编辑恢复平移。")
+                    text("骨骼以绑定画布坐标显示；建议在中性姿态编辑。关闭视角编辑恢复平移。")
                         .text_xs()
                         .text_color(rgb(L2D_TEXT_SECONDARY))
                         .into_element(),
@@ -288,14 +288,15 @@ fn tree(
                 depth += 1;
                 p = snap.rig.bones[parent].parent;
             }
-            let label: SharedString = format!(
-                "{}{} {}{}",
-                "  ".repeat(depth.min(8)),
-                i + 1,
-                b.name,
-                if b.dynamic { " · 物理" } else { "" }
-            )
-            .into();
+            let tag = if b.dynamic {
+                " · 物理"
+            } else if b.driver.is_some() {
+                " · 驱动"
+            } else {
+                ""
+            };
+            let label: SharedString =
+                format!("{}{} {}{}", "  ".repeat(depth.min(8)), i + 1, b.name, tag).into();
             l2d_pill_button(
                 move || label.clone(),
                 move || id == i,
@@ -471,12 +472,13 @@ fn bone_controls(
         BoneAnchor::Neck => "颈部",
         BoneAnchor::Body => "身体",
     };
+    let current_anchor = b.anchor;
     let eff = snap.rig.effective_anchor(id);
     card = card
         .child(
             text(format!(
                 "FFD 锚点跟随：{}（生效：{}）",
-                anchor_label(b.anchor),
+                anchor_label(current_anchor),
                 anchor_label(eff)
             ))
             .text_xs(),
@@ -490,12 +492,17 @@ fn bone_controls(
                     BoneAnchor::Body,
                 ]
                 .into_iter()
-                .map(|a| {
+                .map(move |a| {
                     let target = t.clone();
                     l2d_pill_button(
                         move || anchor_label(a).into(),
-                        move || b.anchor == a,
-                        move || target.edit(SkeletonEdit::SetAnchor { bone: id, anchor: a }),
+                        move || current_anchor == a,
+                        move || {
+                            target.edit(SkeletonEdit::SetAnchor {
+                                bone: id,
+                                anchor: a,
+                            })
+                        },
                     )
                     .into_element()
                 }),
@@ -563,24 +570,6 @@ fn bone_controls(
                     bone: id,
                     spring: BoneSpringParams {
                         damping: (sp.damping + 0.5).min(30.0),
-                        ..sp
-                    },
-                },
-            ))
-            .child(step_row(
-                t,
-                format!("风力 {:.1}", sp.wind),
-                SkeletonEdit::SetSpring {
-                    bone: id,
-                    spring: BoneSpringParams {
-                        wind: (sp.wind - 0.2).max(0.0),
-                        ..sp
-                    },
-                },
-                SkeletonEdit::SetSpring {
-                    bone: id,
-                    spring: BoneSpringParams {
-                        wind: (sp.wind + 0.2).min(4.0),
                         ..sp
                     },
                 },

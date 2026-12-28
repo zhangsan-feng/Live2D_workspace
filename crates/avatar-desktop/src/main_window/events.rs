@@ -59,9 +59,27 @@ pub(super) fn subscribe(controller: &AppController, ui: WorkbenchSignals) {
         ui.w3d.camera_rev.update(|n| *n = n.wrapping_add(1));
     });
     listen(controller, InputOwner, move |c| {
-        ui.pet_open.set(c.desktop_pet_active());
+        let want_pet = c.desktop_pet_active();
+        if want_pet && !ui.pet_open.get() {
+            ui.open_pet_window(c);
+        } else if !want_pet && ui.pet_open.get() {
+            ui.close_pet_window();
+        }
         ui.pet_output_source.set(c.pet_output_source());
         ui.live2d_param_rev.update(|n| *n = n.wrapping_add(1));
+    });
+    listen(controller, ObsOutput, move |c| {
+        let prev = ui.obs_channel.get();
+        let next = c.obs_channel();
+        ui.obs_channel.set(next);
+        if next.active && !ui.obs_open.get() {
+            ui.open_obs_window(c);
+        } else if !next.active && ui.obs_open.get() {
+            crate::external::close_obs();
+            ui.obs_open.set(false);
+        } else if next.active && (prev.width != next.width || prev.height != next.height) {
+            crate::external::resize_obs(next.width, next.height);
+        }
     });
     listen(controller, Tracking, move |c| {
         ui.live2d_mode.set(c.tracking_mode());

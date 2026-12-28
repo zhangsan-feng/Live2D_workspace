@@ -23,7 +23,10 @@ mod workspace_pointer;
 
 use std::time::Duration;
 
-use avatar_core::{BackgroundMode, DisplayMode, Live2DTrackingMode, PetOutputSource, RenderDimension};
+use avatar_core::{
+    BackgroundMode, ChannelOutputSource, DisplayMode, Live2DTrackingMode, ObsBackdropMode,
+    ObsChannelState, PetOutputSource, RenderDimension,
+};
 use nsh_core::{
     desktop::{WindowAttributes, WindowKind, WindowPosition},
     element::desktop,
@@ -75,6 +78,8 @@ pub struct WorkbenchSignals {
     pub(crate) pet_open: Signal<bool>,
     pub(crate) pet_click_through: Signal<bool>,
     pub(crate) pet_output_source: Signal<PetOutputSource>,
+    pub(crate) obs_open: Signal<bool>,
+    pub(crate) obs_channel: Signal<ObsChannelState>,
     pub live2d_library_open: Signal<bool>,
     pub live2d_inspector_tab: Signal<live2d_inspector::Live2DInspectorTab>,
     pub l2d_dock: live2d_dock::Live2DDockSignals,
@@ -136,6 +141,8 @@ impl WorkbenchSignals {
             pet_open: signal(false),
             pet_click_through: signal(false),
             pet_output_source: signal(PetOutputSource::FollowWorkspace),
+            obs_open: signal(false),
+            obs_channel: signal(ObsChannelState::default()),
             live2d_library_open: signal(false),
             live2d_inspector_tab: signal(live2d_inspector::Live2DInspectorTab::default()),
             l2d_dock: live2d_dock::Live2DDockSignals::new(),
@@ -228,6 +235,89 @@ impl WorkbenchSignals {
     ) {
         controller.set_pet_output_source(source);
         self.pet_output_source.set(source);
+    }
+
+    pub(crate) fn open_pet_window(self, controller: &AppController) -> bool {
+        if self.pet_open.get() {
+            return true;
+        }
+        self.pet_click_through.set(false);
+        let opened = crate::external::open_pet(
+            controller.clone(),
+            Box::new(move || {
+                self.pet_open.set(false);
+                self.pet_click_through.set(false);
+            }),
+            Box::new(move |enabled| self.pet_click_through.set(enabled)),
+        );
+        self.pet_open.set(opened);
+        opened
+    }
+
+    pub(crate) fn close_pet_window(self) {
+        if !self.pet_open.get() {
+            return;
+        }
+        crate::external::close_pet();
+        self.pet_open.set(false);
+        self.pet_click_through.set(false);
+    }
+
+    pub(crate) fn toggle_obs(self, controller: &AppController) -> bool {
+        if self.obs_open.get() {
+            self.close_obs_window(controller);
+            false
+        } else {
+            self.open_obs_window(controller)
+        }
+    }
+
+    pub(crate) fn open_obs_window(self, controller: &AppController) -> bool {
+        if self.obs_open.get() {
+            return true;
+        }
+        let opened = crate::external::open_obs(
+            controller.clone(),
+            Box::new(move || {
+                self.obs_open.set(false);
+                self.obs_channel.update(|c| c.active = false);
+            }),
+        );
+        self.obs_open.set(opened);
+        self.obs_channel.set(controller.obs_channel());
+        opened
+    }
+
+    pub(crate) fn close_obs_window(self, controller: &AppController) {
+        if self.obs_open.get() {
+            crate::external::close_obs();
+            self.obs_open.set(false);
+        }
+        controller.set_obs_active(false);
+        self.obs_channel.set(controller.obs_channel());
+    }
+
+    pub(crate) fn set_obs_output_source(
+        self,
+        controller: &AppController,
+        source: ChannelOutputSource,
+    ) {
+        controller.set_obs_output_source(source);
+        self.obs_channel.set(controller.obs_channel());
+    }
+
+    pub(crate) fn set_obs_backdrop(self, controller: &AppController, backdrop: ObsBackdropMode) {
+        controller.set_obs_backdrop(backdrop);
+        self.obs_channel.set(controller.obs_channel());
+    }
+
+    pub(crate) fn set_obs_resolution(self, controller: &AppController, width: u32, height: u32) {
+        controller.set_obs_resolution(width, height);
+        let st = controller.obs_channel();
+        self.obs_channel.set(st);
+        if self.obs_open.get() {
+            crate::external::resize_obs(st.width, st.height);
+        }
     }
 
     #[cfg(test)]

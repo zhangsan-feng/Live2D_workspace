@@ -145,9 +145,20 @@ impl AppController {
         })
     }
     pub fn set_timeline_playing_3d(&self, on: bool) -> Result<TimelineSnapshot3D, String> {
-        if on && self.scene.lock().map_err(|e| e.to_string())?.dimension != RenderDimension::Mode3D
-        {
-            return Err("Switch to 3D workspace to play".into());
+        if on {
+            let s = self.scene.lock().map_err(|e| e.to_string())?;
+            let active_3d = s.dimension == RenderDimension::Mode3D
+                || (s.live2d.input_owner == avatar_core::Live2DInputOwner::DesktopPet
+                    && s.pet_output_source.resolved_dimension(s.dimension)
+                        == RenderDimension::Mode3D)
+                || (s.obs_channel.active
+                    && s.obs_channel.source.resolved_dimension(s.dimension)
+                        == RenderDimension::Mode3D);
+            if !active_3d {
+                return Err(
+                    "Switch to 3D workspace or enable a 3D Pet/OBS output channel to play".into(),
+                );
+            }
         }
         self.edit_timeline_3d(|s| {
             let p = &mut s.motion.as_mut().unwrap().playback;

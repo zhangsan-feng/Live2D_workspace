@@ -44,6 +44,7 @@ avatar-input = { path = "crates/avatar-input" }
 avatar-tracking = { path = "crates/avatar-tracking" }
 avatar-animation = { path = "crates/avatar-animation" }
 avatar-desktop = { path = "crates/avatar-desktop" }
+avatar-obs = { path = "crates/avatar-obs" }
 avatar-pet = { path = "crates/avatar-pet" }
 
 # NSH (Native Shell) + wgpu integration (wgpu is re-exported via nsh-gpu)
@@ -70,6 +71,7 @@ path = "src/main.rs"
 [dependencies]
 avatar-desktop.workspace = true
 avatar-mcp.workspace = true
+avatar-obs.workspace = true
 avatar-pet.workspace = true
 
 

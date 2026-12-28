@@ -1,5 +1,5 @@
 //! Quick 2D viewport controls (tracking mode, background, display toggles, reset)
-//! hosted in the right-dock Properties `视口` tab, mirroring 3D's `视` tab.
+//! hosted in the right-dock Properties `视角` tab, mirroring the 3D view tab.
 
 use avatar_core::{BackgroundMode, Live2DTrackingMode};
 use nsh_core::prelude::*;
@@ -85,7 +85,7 @@ pub(super) fn viewport_tab(controller: AppController, ui: WorkbenchSignals) -> i
             ),
         )
         .child(
-            l2d_card("视口显示").child(
+            l2d_card("视角显示").child(
                 control_row()
                     .child(
                         l2d_pill_button(
