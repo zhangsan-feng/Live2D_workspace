@@ -1,6 +1,14 @@
 //! Summaries aggregated from the active Live2D rig for operation clients.
+use std::sync::Arc;
+
 use avatar_asset::live2d::LoadedLive2DRig;
-use avatar_core::{Live2DMotionPlayer, live2d::builtin_motion_clips};
+use avatar_core::{
+    Live2DMotionPlayer,
+    live2d::{
+        builtin_motion_clips,
+        skeleton2d::{SkeletonRig, generate_default_skeleton},
+    },
+};
 
 /// Small selection snapshot; no mesh, texture, history or per-frame data.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -17,7 +25,10 @@ pub struct ParameterSelection {
 pub struct Live2DLayerInfo {
     pub id: String,
     pub name_zh: String,
+    pub group: String,
     pub is_clipped: bool,
+    /// Rest-space UV bounds in character canvas pixels.
+    pub bounds: [f32; 4],
 }
 
 /// Lightweight UI-side summary of a loaded Live2D part texture.
@@ -44,6 +55,8 @@ pub struct Live2DUiMeta {
     pub layers: Vec<Live2DLayerInfo>,
     pub textures: Vec<Live2DTextureInfo>,
     pub motions: Vec<Live2DMotionInfo>,
+    /// Precomputed anatomical 2D shared-skeleton template derived from rig anchors.
+    pub default_skeleton: Arc<SkeletonRig>,
 }
 
 impl Default for Live2DUiMeta {
@@ -60,6 +73,7 @@ impl Default for Live2DUiMeta {
             layers: Vec::new(),
             textures: Vec::new(),
             motions: builtin,
+            default_skeleton: Default::default(),
         }
     }
 }
@@ -73,7 +87,9 @@ impl Live2DUiMeta {
             .map(|p| Live2DLayerInfo {
                 id: p.id.clone(),
                 name_zh: p.name_zh.clone(),
+                group: p.group.clone(),
                 is_clipped: p.clip_by.is_some(),
+                bounds: [p.bounds.x, p.bounds.y, p.bounds.w, p.bounds.h],
             })
             .collect();
         // Display front-to-back in outliner (highest z first).
@@ -98,6 +114,7 @@ impl Live2DUiMeta {
                 name_zh: c.name_zh.clone(),
             })
             .collect();
+        let default_skeleton = Arc::new(generate_default_skeleton(&rig.manifest));
 
         Self {
             loaded: true,
@@ -107,6 +124,7 @@ impl Live2DUiMeta {
             layers,
             textures,
             motions,
+            default_skeleton,
         }
     }
 }

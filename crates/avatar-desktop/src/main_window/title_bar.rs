@@ -10,7 +10,6 @@ use super::{WorkbenchSignals, widgets::*};
 pub fn title_bar(controller: AppController, ui: WorkbenchSignals) -> impl IntoElement {
     let tab_2d_ctrl = controller.clone();
     let tab_3d_ctrl = controller.clone();
-    let pet_ctrl = controller.clone();
     let settings_ctrl = controller;
 
     view()
@@ -55,10 +54,7 @@ pub fn title_bar(controller: AppController, ui: WorkbenchSignals) -> impl IntoEl
                     "3D 工作区",
                     ui,
                     move || ui.workspace.get() == RenderDimension::Mode3D,
-                    move || {
-                        ui.live2d_bg_menu_open.set(false);
-                        ui.select_workspace(&tab_3d_ctrl, RenderDimension::Mode3D);
-                    },
+                    move || ui.select_workspace(&tab_3d_ctrl, RenderDimension::Mode3D),
                 )),
         )
         .child(
@@ -77,147 +73,7 @@ pub fn title_bar(controller: AppController, ui: WorkbenchSignals) -> impl IntoEl
                 .h_full()
                 .items_center()
                 .gap(px(2.0))
-                .child(
-                    view()
-                        .flex_none()
-                        .h_full()
-                        .px(px(9.0))
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .bg(move || {
-                            rgb(if ui.is_3d() {
-                                if ui.pet_open.get() {
-                                    B3D_ACCENT_SOFT
-                                } else {
-                                    B3D_BG_HEADER
-                                }
-                            } else if ui.pet_open.get() {
-                                BG_WORKSPACE_ACTIVE
-                            } else {
-                                BG_CHROME
-                            })
-                        })
-                        .border_b(px(2.0))
-                        .border_color(move || {
-                            rgb(if ui.is_3d() {
-                                if ui.pet_open.get() {
-                                    B3D_ACCENT
-                                } else {
-                                    B3D_BG_HEADER
-                                }
-                            } else if ui.pet_open.get() {
-                                WORKSPACE_INDICATOR
-                            } else {
-                                BG_CHROME
-                            })
-                        })
-                        .hover(|style| style.bg(rgb(BG_HOVER)))
-                        .active(|style| style.bg(rgb(BG_PRESSED)))
-                        .on_press(move || {
-                            ui.live2d_bg_menu_open.set(false);
-                            if ui.pet_open.get() {
-                                crate::external::close_pet();
-                                ui.pet_open.set(false);
-                                ui.pet_click_through.set(false);
-                            } else {
-                                ui.pet_click_through.set(false);
-                                let opened = crate::external::open_pet(
-                                    pet_ctrl.clone(),
-                                    Box::new(move || {
-                                        ui.pet_open.set(false);
-                                        ui.pet_click_through.set(false);
-                                    }),
-                                    Box::new(move |enabled| ui.pet_click_through.set(enabled)),
-                                );
-                                ui.pet_open.set(opened);
-                            }
-                        })
-                        .child(
-                            text("桌宠")
-                                .text_xs()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(move || {
-                                    rgb(if ui.is_3d() {
-                                        if ui.pet_open.get() {
-                                            0xffffff
-                                        } else {
-                                            B3D_TEXT_SECONDARY
-                                        }
-                                    } else if ui.pet_open.get() {
-                                        TEXT_PRIMARY
-                                    } else {
-                                        TEXT_SECONDARY
-                                    })
-                                }),
-                        ),
-                )
-                .child(when(
-                    move || ui.pet_open.get(),
-                    move || {
-                        view()
-                            .flex_none()
-                            .h_full()
-                            .px(px(8.0))
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .bg(move || {
-                                rgb(if ui.is_3d() {
-                                    if ui.pet_click_through.get() {
-                                        B3D_ACCENT_SOFT
-                                    } else {
-                                        B3D_BG_HEADER
-                                    }
-                                } else if ui.pet_click_through.get() {
-                                    BG_WORKSPACE_ACTIVE
-                                } else {
-                                    BG_CHROME
-                                })
-                            })
-                            .border_b(px(2.0))
-                            .border_color(move || {
-                                rgb(if ui.is_3d() {
-                                    if ui.pet_click_through.get() {
-                                        B3D_ACCENT
-                                    } else {
-                                        B3D_BG_HEADER
-                                    }
-                                } else if ui.pet_click_through.get() {
-                                    WORKSPACE_INDICATOR
-                                } else {
-                                    BG_CHROME
-                                })
-                            })
-                            .hover(|style| style.bg(rgb(BG_HOVER)))
-                            .active(|style| style.bg(rgb(BG_PRESSED)))
-                            .on_press(move || {
-                                let next = !ui.pet_click_through.get();
-                                ui.pet_click_through.set(next);
-                                crate::external::set_pet_click_through(next);
-                            })
-                            .child(
-                                text("穿透")
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(move || {
-                                        rgb(if ui.is_3d() {
-                                            if ui.pet_click_through.get() {
-                                                0xffffff
-                                            } else {
-                                                B3D_TEXT_SECONDARY
-                                            }
-                                        } else if ui.pet_click_through.get() {
-                                            TEXT_PRIMARY
-                                        } else {
-                                            TEXT_SECONDARY
-                                        })
-                                    }),
-                            )
-                    },
-                ))
                 .child(title_command("设置", ui, move || {
-                    ui.live2d_bg_menu_open.set(false);
                     settings_window::open(settings_ctrl.clone(), ui);
                 }))
                 .child(title_caption("—", WindowControl::Minimize, ui))

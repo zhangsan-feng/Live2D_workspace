@@ -7,11 +7,11 @@ use nsh_core::prelude::*;
 use crate::theme::B3D_GAP;
 
 pub const SPLITTER_THICKNESS: f32 = 6.0;
-pub const DEFAULT_RIGHT_DOCK_WIDTH: f32 = 316.0;
+pub const DEFAULT_RIGHT_DOCK_WIDTH: f32 = 354.0;
 pub const DEFAULT_TIMELINE_HEIGHT: f32 = 126.0;
 pub const DEFAULT_OUTLINER_HEIGHT: f32 = 240.0;
 
-const MIN_RIGHT_DOCK_WIDTH: f32 = 220.0;
+const MIN_RIGHT_DOCK_WIDTH: f32 = 258.0;
 const MIN_VIEWPORT_WIDTH: f32 = 360.0;
 const MIN_TIMELINE_HEIGHT: f32 = 76.0;
 const MIN_VIEWPORT_HEIGHT: f32 = 180.0;
@@ -154,29 +154,29 @@ impl PropertiesTab3D {
         Self::Material,
     ];
 
-    pub fn short_icon(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Viewport => "视",
-            Self::Tool => "工",
-            Self::Render => "渲",
-            Self::Output => "输",
-            Self::ViewLayer => "层",
-            Self::Scene => "场",
-            Self::World => "灯",
-            Self::Collection => "集",
-            Self::Object => "物",
-            Self::Modifiers => "修",
-            Self::Skeleton => "骨",
-            Self::Action => "动",
-            Self::Constraints => "约",
-            Self::Data => "据",
-            Self::Material => "材",
+            Self::Viewport => "视角",
+            Self::Tool => "工具",
+            Self::Render => "渲染",
+            Self::Output => "输出",
+            Self::ViewLayer => "视图层",
+            Self::Scene => "场景",
+            Self::World => "灯光环境",
+            Self::Collection => "集合",
+            Self::Object => "物体",
+            Self::Modifiers => "修改器",
+            Self::Skeleton => "骨骼",
+            Self::Action => "动作",
+            Self::Constraints => "约束",
+            Self::Data => "物体数据",
+            Self::Material => "材质",
         }
     }
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Viewport => "视口与显示设置",
+            Self::Viewport => "视角与显示设置",
             Self::Tool => "活动工具与视角设置",
             Self::Render => "三渲二与渲染属性",
             Self::Output => "输出与 2D 预览",

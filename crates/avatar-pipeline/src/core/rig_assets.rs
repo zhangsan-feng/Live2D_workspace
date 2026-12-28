@@ -32,7 +32,9 @@ impl AppController {
             .canonicalize()
             .unwrap_or_else(|_| rig.source_path.clone());
         let model_name = rig.manifest.display_name.clone();
-        let bones = super::bones2d::load(&source_path, &rig.manifest.parts);
+        let (bones, skeleton) = super::bones2d::load(&source_path, &rig.manifest.parts);
+        let skeleton_pose =
+            std::sync::Arc::new(avatar_animation::skeleton2d::evaluate_ik(&skeleton));
 
         let mut scene = self.scene.lock().map_err(|e| e.to_string())?;
         let mut slot = self.live2d_slot.lock().map_err(|e| e.to_string())?;
@@ -50,7 +52,12 @@ impl AppController {
             scene.hidden_layers.clear();
             scene.live2d.model_name = model_name;
             scene.live2d.bones = std::sync::Arc::new(bones);
+            scene.live2d.legacy_bone_revision = 0;
             scene.live2d.bone_pose.clear();
+            scene.live2d.skeleton = std::sync::Arc::new(skeleton);
+            scene.live2d.skeleton_revision = 0;
+            scene.live2d.skeleton_authored = skeleton_pose.clone();
+            scene.live2d.skeleton_pose = skeleton_pose;
             scene.live2d.model_revision = scene.live2d.model_revision.wrapping_add(1);
             scene.live2d.input.reset_tracking();
             scene.live2d.pointer_active = false;
@@ -91,7 +98,12 @@ impl AppController {
             scene.hidden_layers.clear();
             scene.live2d.model_name.clear();
             scene.live2d.bones = Default::default();
+            scene.live2d.legacy_bone_revision = 0;
             scene.live2d.bone_pose.clear();
+            scene.live2d.skeleton = Default::default();
+            scene.live2d.skeleton_revision = 0;
+            scene.live2d.skeleton_authored = Default::default();
+            scene.live2d.skeleton_pose = Default::default();
             scene.live2d.model_revision = scene.live2d.model_revision.wrapping_add(1);
             scene.live2d.input.reset_tracking();
             scene.live2d.pointer_active = false;

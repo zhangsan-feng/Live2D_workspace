@@ -205,7 +205,7 @@ fn zoom_and_fps_pill(controller: AppController, ui: WorkbenchSignals) -> impl In
                 )
                 .child(
                     text(move || {
-                        if ui.pet_open.get() {
+                        if ui.pet_owns_2d() {
                             SharedString::from("桌宠接管")
                         } else {
                             let fps = ui.live2d_fps.get();

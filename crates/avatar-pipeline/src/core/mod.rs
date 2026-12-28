@@ -2,6 +2,8 @@
 //! `avatar-render-engine`, and `avatar-render-pipeline` behind a thread-safe controller.
 
 mod bones2d;
+mod skeleton2d;
+pub use skeleton2d::{SkeletonEdit, SkeletonEditorSnapshot};
 mod camera;
 pub use bones2d::BoneEdit;
 #[cfg(test)]
@@ -85,6 +87,7 @@ pub struct AppController {
     parameter_history:
         Arc<Mutex<avatar_editor::external::EditHistory<parameter_edits::ParameterState>>>,
     edit_sequence: Arc<std::sync::atomic::AtomicU64>,
+    skeleton_edit_gate: Arc<Mutex<()>>,
     events: Arc<crate::event_bus::EventBus>,
     pose_watch_running: Arc<std::sync::atomic::AtomicBool>,
     live2d_slot: SharedLive2DRigHandle,
@@ -116,6 +119,7 @@ impl AppController {
             animation,
             parameter_history: Default::default(),
             edit_sequence: Default::default(),
+            skeleton_edit_gate: Default::default(),
             events: Default::default(),
             pose_watch_running: Default::default(),
             live2d_slot,
@@ -142,7 +146,13 @@ impl AppController {
     }
 
     pub fn current_fps(&self) -> u32 {
-        if self.desktop_pet_active() {
+        let paused_by_2d_pet = self.scene.lock().is_ok_and(|s| {
+            s.dimension == avatar_core::RenderDimension::Mode2D
+                && s.live2d.input_owner == avatar_core::Live2DInputOwner::DesktopPet
+                && s.pet_output_source.resolved_dimension(s.dimension)
+                    == avatar_core::RenderDimension::Mode2D
+        });
+        if paused_by_2d_pet {
             0
         } else {
             self.gpu_metrics.fps()

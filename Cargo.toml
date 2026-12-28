@@ -84,6 +84,9 @@ opt-level = 2
 [profile.dev.package.avatar-asset]
 opt-level = 2
 
+[profile.dev.package.avatar-render-engine]
+opt-level = 2
+
 [profile.dev.package.avatar-render-pipeline]
 opt-level = 2
 

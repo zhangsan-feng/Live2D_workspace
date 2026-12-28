@@ -7,7 +7,7 @@
 
 use std::{cell::Cell, rc::Rc, time::Duration};
 
-use avatar_core::Live2DTrackingMode;
+use avatar_core::{Live2DTrackingMode, RenderDimension};
 use avatar_pipeline::AppController;
 use nsh_core::{
     desktop::{WindowAttributes, WindowFrame, WindowFrameStyle, WindowLevel, WindowPosition},
@@ -167,8 +167,10 @@ pub(crate) fn pet_window_content(
     let hovered = signal(false);
     let always_on_top = signal(true);
     let click_through = signal(false);
-    let has_rig = signal(controller.has_live2d_rig());
-    let rig_ready = signal(controller.has_live2d_rig() && controller.live2d_gpu_ready());
+    let (init_has_content, init_ready, init_dim) = controller.pet_content_status();
+    let has_content = signal(init_has_content);
+    let content_ready = signal(init_ready);
+    let active_dim = signal(init_dim);
     let drag = DragState::new();
 
     // Poll global cursor (~60 Hz) for smooth direct dragging and desktop-wide eye tracking.
@@ -176,13 +178,15 @@ pub(crate) fn pet_window_content(
     let poll_window = window.clone();
     let poll_drag = drag.clone();
     let _poll_timer = set_interval(Duration::from_millis(16), move || {
-        let loaded = poll_ctrl.has_live2d_rig();
-        if has_rig.get() != loaded {
-            has_rig.set(loaded);
+        let (loaded, uploaded, dim) = poll_ctrl.pet_content_status();
+        if has_content.get() != loaded {
+            has_content.set(loaded);
         }
-        let uploaded = loaded && poll_ctrl.live2d_gpu_ready();
-        if rig_ready.get() != uploaded {
-            rig_ready.set(uploaded);
+        if content_ready.get() != uploaded {
+            content_ready.set(uploaded);
+        }
+        if active_dim.get() != dim {
+            active_dim.set(dim);
         }
 
         let Some(state) = poll_window.state() else {
@@ -230,7 +234,7 @@ pub(crate) fn pet_window_content(
             hovered.set(over);
         }
 
-        if poll_ctrl.tracking_mode() != Live2DTrackingMode::Cursor {
+        if dim != RenderDimension::Mode2D || poll_ctrl.tracking_mode() != Live2DTrackingMode::Cursor {
             return;
         }
         if let Some(gaze) = core::compute_pet_gaze(cursor_px, live_bounds, state.scale_factor) {
@@ -298,7 +302,10 @@ pub(crate) fn pet_window_content(
                     }
                 }),
         )
-        .child(when(move || !rig_ready.get(), move || status_pill(has_rig)))
+        .child(when(
+            move || !content_ready.get(),
+            move || status_pill(has_content, active_dim),
+        ))
         .child(when(
             move || hovered.get(),
             move || {
@@ -330,7 +337,7 @@ pub(crate) fn pet_window_content(
         ))
 }
 
-fn status_pill(has_rig: Signal<bool>) -> impl IntoElement {
+fn status_pill(has_content: Signal<bool>, dim: Signal<RenderDimension>) -> impl IntoElement {
     view()
         .absolute()
         .bottom(px(18.0))
@@ -348,10 +355,11 @@ fn status_pill(has_rig: Signal<bool>) -> impl IntoElement {
                 .bg(rgba(0x181c26c8))
                 .child(
                     text(move || {
-                        SharedString::from(if has_rig.get() {
-                            "正在准备桌宠角色…"
-                        } else {
-                            "请先在主界面加载角色"
+                        SharedString::from(match (dim.get(), has_content.get()) {
+                            (RenderDimension::Mode2D, true) => "正在准备 2D 桌宠角色…",
+                            (RenderDimension::Mode2D, false) => "请先在 2D 工作区加载角色",
+                            (RenderDimension::Mode3D, true) => "正在准备 3D 转 2D 桌宠…",
+                            (RenderDimension::Mode3D, false) => "请先在 3D 工作区导入模型",
                         })
                     })
                     .text_xs()

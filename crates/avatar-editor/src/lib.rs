@@ -1,4 +1,5 @@
 //! Avatar authoring, mesh and rig editing.
-mod core;
 mod bones;
+mod core;
 pub mod external;
+mod skeleton2d;

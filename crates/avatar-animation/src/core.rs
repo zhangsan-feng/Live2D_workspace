@@ -11,6 +11,7 @@ pub struct Live2DRuntimeDriver {
     synced_revision: u64,
     physics: Live2DPhysicsEngine,
     bone_physics: avatar_physics::bones2d::BonePhysics,
+    skeleton_physics: avatar_physics::skeleton2d::SkeletonPhysics,
     motion_player: Live2DMotionPlayer,
     yaw_limit: f32,
     smooth_ptr_x: f32,
@@ -30,6 +31,7 @@ impl Live2DRuntimeDriver {
             synced_revision: 0,
             physics: Live2DPhysicsEngine::new(),
             bone_physics: Default::default(),
+            skeleton_physics: Default::default(),
             motion_player: Live2DMotionPlayer::new(builtin_motion_clips()),
             yaw_limit: 30.0,
             smooth_ptr_x: 0.0,
@@ -50,6 +52,7 @@ impl Live2DRuntimeDriver {
         }
         self.synced_revision = guard.revision;
         self.bone_physics = Default::default();
+        self.skeleton_physics = Default::default();
         self.pose = Default::default();
         self.smooth_ptr_x = 0.0;
         self.smooth_ptr_y = 0.0;
@@ -241,6 +244,23 @@ impl Live2DRuntimeDriver {
             phys_cfg.enabled,
             &mut scene.live2d.bone_pose,
         );
+        let skeleton = &mut scene.live2d;
+        let head =
+            (next.get("ParamAngleX") + next.get("ParamBodyAngleX") + next.get("ParamAngleZ"))
+                .to_radians();
+        if let Some(pose) = self.skeleton_physics.step(
+            &skeleton.skeleton,
+            &skeleton.skeleton_authored,
+            dt,
+            head,
+            phys_cfg.enabled,
+        ) {
+            if skeleton.skeleton_pose.as_ref() != pose {
+                std::sync::Arc::make_mut(&mut skeleton.skeleton_pose).clone_from(pose);
+            }
+        } else {
+            skeleton.skeleton_pose = skeleton.skeleton_authored.clone();
+        }
 
         scene.live2d.params = next;
     }

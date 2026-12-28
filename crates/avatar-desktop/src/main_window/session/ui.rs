@@ -4,7 +4,7 @@ use nsh_core::{element::desktop, prelude::*};
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use super::{
-    super::{WorkbenchSignals, live2d_bar},
+    super::{WorkbenchSignals, live2d_bar, workspace_3d::core::OutlinerItem},
     core::{self, DesktopSession, LayoutPreferences},
 };
 use crate::{
@@ -108,6 +108,9 @@ fn restore_models(controller: AppController, ui: WorkbenchSignals, models: Vec<M
             {
                 Ok(()) => {
                     count += 1;
+                    if let Some(sel) = controller.selected_model_3d() {
+                        ui.w3d.selected.set(OutlinerItem::Model(sel));
+                    }
                     ui.model_revision.update(|n| *n = n.wrapping_add(1));
                 }
                 Err(error) => {

@@ -1,5 +1,5 @@
-//! Floating Character Library card for the 2D Live2D left workspace:
-//! collapsible character folder tree, model preview cards, and import/directory actions.
+//! Top-right Character Library outliner for the 2D Live2D workspace (mirrors 3D Outliner):
+//! collapsible header with quick import/directory actions, character folder tree, and status bar.
 
 use avatar_asset::live2d::{DiscoveredLive2DRig, RigThumbnail};
 use nsh_core::{element::ImageSrc, prelude::*};
@@ -7,6 +7,7 @@ use nsh_core::{element::ImageSrc, prelude::*};
 use super::super::{WorkbenchSignals, live2d_bar, widgets::*};
 use crate::core::AppController;
 
+#[derive(Clone)]
 struct CharacterGroup {
     name: String,
     items: Vec<DiscoveredLive2DRig>,
@@ -27,8 +28,8 @@ fn group_discovered_rigs(rigs: &[DiscoveredLive2DRig]) -> Vec<CharacterGroup> {
     groups
 }
 
-/// Floating rounded character library card opened from the top bar capsule or bottom banner.
-pub(super) fn character_library(
+/// Outliner-style Character Library stacked at the top of the 2D right dock.
+pub(in crate::main_window) fn character_outliner_panel(
     controller: AppController,
     ui: WorkbenchSignals,
 ) -> impl IntoElement {
@@ -45,6 +46,7 @@ pub(super) fn character_library(
     let import_ctrl = controller.clone();
     let folder_ctrl = controller.clone();
     let unload_ctrl = controller.clone();
+    let dock = ui.l2d_dock;
 
     view()
         .flex()
@@ -52,50 +54,105 @@ pub(super) fn character_library(
         .flex_1()
         .w_full()
         .min_h(px(0.0))
-        .rounded(px(L2D_CARD_RADIUS))
-        .bg(rgb(L2D_BG_CONTROL))
-        .border(px(1.0))
-        .border_color(rgb(L2D_BORDER))
         .overflow_hidden()
-        .child(library_header(total_rigs, ui))
-        .child(
-            scroll().flex_1().w_full().min_h(px(0.0)).child(
+        .child(outliner_header(total_rigs, import_ctrl, folder_ctrl, ui))
+        .child(when(
+            move || dock.library_expanded.get(),
+            move || {
+                let list_ctrl = controller.clone();
+                let unload_c = unload_ctrl.clone();
+                let groups_list = groups.clone();
                 view()
                     .flex()
                     .flex_col()
+                    .flex_1()
                     .w_full()
-                    .p(px(12.0))
-                    .gap(px(8.0))
-                    .children(groups.into_iter().enumerate().map(|(idx, group)| {
-                        folder_group(controller.clone(), ui, group, idx == 0).into_element()
-                    }))
-                    .child(when(
-                        move || !ui.live2d_active_path.get().is_empty() || ui.live2d_loading.get(),
-                        move || unload_card(unload_ctrl.clone(), ui),
-                    )),
-            ),
-        )
-        .child(sidebar_footer(import_ctrl, folder_ctrl, ui))
+                    .min_h(px(0.0))
+                    .overflow_hidden()
+                    .child(
+                        scroll().flex_1().w_full().min_h(px(0.0)).child(
+                            view()
+                                .flex()
+                                .flex_col()
+                                .w_full()
+                                .p(px(8.0))
+                                .gap(px(6.0))
+                                .children(groups_list.into_iter().enumerate().map(|(idx, group)| {
+                                    folder_group(list_ctrl.clone(), ui, group, idx == 0)
+                                        .into_element()
+                                }))
+                                .child(when(
+                                    move || {
+                                        !ui.live2d_active_path.get().is_empty()
+                                            || ui.live2d_loading.get()
+                                    },
+                                    move || unload_card(unload_c.clone(), ui),
+                                )),
+                        ),
+                    )
+                    .child(
+                        view()
+                            .flex_none()
+                            .w_full()
+                            .px(px(8.0))
+                            .py(px(4.0))
+                            .bg(rgb(L2D_BG_CARD))
+                            .border_t(px(1.0))
+                            .border_color(rgb(L2D_BORDER_SOFT))
+                            .child(
+                                text(move || ui.live2d_status.get())
+                                    .text_xs()
+                                    .truncate()
+                                    .text_color(rgb(L2D_TEXT_MUTED)),
+                            ),
+                    )
+            },
+        ))
 }
 
-fn library_header(total_rigs: usize, ui: WorkbenchSignals) -> impl IntoElement {
+fn outliner_header(
+    total_rigs: usize,
+    import_ctrl: AppController,
+    folder_ctrl: AppController,
+    ui: WorkbenchSignals,
+) -> impl IntoElement {
+    let dock = ui.l2d_dock;
     view()
         .flex()
         .flex_row()
         .flex_none()
         .w_full()
-        .px(px(12.0))
-        .py(px(10.0))
+        .h(px(30.0))
+        .px(px(8.0))
+        .gap(px(4.0))
         .items_center()
         .justify_between()
-        .border_b(px(1.0))
-        .border_color(rgb(L2D_SEPARATOR))
+        .bg(rgb(L2D_BG_CARD))
+        .border_b(move || px(if dock.library_expanded.get() { 1.0 } else { 0.0 }))
+        .border_color(rgb(L2D_BORDER_SOFT))
         .child(
             view()
                 .flex()
                 .flex_row()
+                .flex_1()
+                .min_w(px(0.0))
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(5.0))
+                .cursor_pointer()
+                .on_press(move || {
+                    dock.library_expanded.update(|v| *v = !*v);
+                })
+                .child(
+                    text(move || {
+                        SharedString::from(if dock.library_expanded.get() {
+                            "▾"
+                        } else {
+                            "▸"
+                        })
+                    })
+                    .text_xs()
+                    .text_color(rgb(L2D_TEXT_MUTED)),
+                )
                 .child(
                     text("角色库")
                         .text_xs()
@@ -103,7 +160,7 @@ fn library_header(total_rigs: usize, ui: WorkbenchSignals) -> impl IntoElement {
                         .text_color(rgb(L2D_TEXT_PRIMARY)),
                 )
                 .child(
-                    text(SharedString::from(format!("{total_rigs}")))
+                    text(SharedString::from(format!("({total_rigs})")))
                         .text_xs()
                         .text_color(rgb(L2D_TEXT_MUTED)),
                 ),
@@ -112,22 +169,55 @@ fn library_header(total_rigs: usize, ui: WorkbenchSignals) -> impl IntoElement {
             view()
                 .flex()
                 .flex_none()
-                .h(px(24.0))
-                .px(px(9.0))
+                .flex_row()
                 .items_center()
-                .justify_center()
-                .rounded(px(L2D_PILL_RADIUS))
-                .bg(rgb(L2D_BG_PILL))
-                .hover(|s| s.bg(rgb(L2D_BG_HOVER)))
-                .cursor_pointer()
-                .on_press(move || ui.live2d_library_open.set(false))
+                .gap(px(4.0))
+                .child(header_action_pill("目录", move || {
+                    if let Some(dir) = folder_ctrl.active_rig_dir() {
+                        let _ = open_path(dir.to_string_lossy().as_ref());
+                    }
+                }))
                 .child(
-                    text("返回 ×")
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(L2D_TEXT_SECONDARY)),
+                    view()
+                        .flex()
+                        .flex_none()
+                        .h(px(20.0))
+                        .px(px(7.0))
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(5.0))
+                        .bg(rgb(L2D_ACCENT))
+                        .hover(|s| s.bg(rgb(L2D_ACCENT_HOVER)))
+                        .cursor_pointer()
+                        .on_press(move || {
+                            live2d_bar::import_live2d_dialog(import_ctrl.clone(), ui);
+                        })
+                        .child(
+                            text("+ 导入")
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(rgb(0xffffff)),
+                        ),
                 ),
         )
+}
+
+fn header_action_pill(label: &'static str, on_click: impl Fn() + 'static) -> impl IntoElement {
+    view()
+        .flex()
+        .flex_none()
+        .h(px(20.0))
+        .px(px(6.0))
+        .items_center()
+        .justify_center()
+        .rounded(px(5.0))
+        .bg(rgb(L2D_BG_PILL))
+        .border(px(1.0))
+        .border_color(rgb(L2D_BORDER_SOFT))
+        .hover(|s| s.bg(rgb(L2D_BG_HOVER)))
+        .cursor_pointer()
+        .on_press(on_click)
+        .child(text(label).text_xs().text_color(rgb(L2D_TEXT_SECONDARY)))
 }
 
 fn folder_group(
@@ -360,65 +450,4 @@ fn unload_card(controller: AppController, ui: WorkbenchSignals) -> impl IntoElem
                 .text_color(rgb(L2D_TEXT_SECONDARY)),
         )
         .child(text("清空").text_xs().text_color(rgb(L2D_TEXT_MUTED)))
-}
-
-fn sidebar_footer(
-    import_ctrl: AppController,
-    folder_ctrl: AppController,
-    ui: WorkbenchSignals,
-) -> impl IntoElement {
-    view()
-        .flex()
-        .flex_col()
-        .flex_none()
-        .w_full()
-        .p(px(12.0))
-        .gap(px(8.0))
-        .bg(rgb(L2D_BG_CONTROL))
-        .border_t(px(1.0))
-        .border_color(rgb(L2D_SEPARATOR))
-        .child(
-            view()
-                .flex()
-                .flex_row()
-                .w_full()
-                .h(px(34.0))
-                .rounded(px(L2D_PILL_RADIUS))
-                .bg(rgb(L2D_ACCENT))
-                .hover(|s| s.bg(rgb(L2D_ACCENT_HOVER)))
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .on_press(move || {
-                    live2d_bar::import_live2d_dialog(import_ctrl.clone(), ui);
-                })
-                .child(
-                    text("↓ 导入角色")
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(0xffffff)),
-                ),
-        )
-        .child(
-            view()
-                .flex()
-                .flex_row()
-                .w_full()
-                .py(px(3.0))
-                .items_center()
-                .justify_center()
-                .rounded(px(8.0))
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(L2D_BG_HOVER)))
-                .on_press(move || {
-                    if let Some(dir) = folder_ctrl.active_rig_dir() {
-                        let _ = open_path(dir.to_string_lossy().as_ref());
-                    }
-                })
-                .child(
-                    text("打开模型目录 ↗")
-                        .text_xs()
-                        .text_color(rgb(L2D_TEXT_SECONDARY)),
-                ),
-        )
 }

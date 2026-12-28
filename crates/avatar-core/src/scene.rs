@@ -74,11 +74,38 @@ pub enum Live2DInputOwner {
     DesktopPet,
 }
 
+/// Runtime-only output source rendered by the universal transparent Desktop Pet window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PetOutputSource {
+    /// Follows the active workspace dimension (`Mode2D` -> Live2D, `Mode3D` -> 3D-to-2D).
+    #[default]
+    FollowWorkspace,
+    /// Always outputs the 2D Live2D character.
+    Live2D,
+    /// Always outputs the 3D scene rendered as a clean 2D transparent character.
+    Scene3DAs2D,
+}
+
+impl PetOutputSource {
+    pub fn resolved_dimension(self, workspace: RenderDimension) -> RenderDimension {
+        match self {
+            Self::FollowWorkspace => workspace,
+            Self::Live2D => RenderDimension::Mode2D,
+            Self::Scene3DAs2D => RenderDimension::Mode3D,
+        }
+    }
+}
+
 /// State specific to the native 2D Live2D rendering & animation runtime.
 #[derive(Debug, Clone)]
 pub struct Live2DSceneState {
     pub bones: std::sync::Arc<crate::live2d::bones::BoneRig>,
+    pub legacy_bone_revision: u64,
     pub bone_pose: crate::live2d::bones::BonePose,
+    pub skeleton: std::sync::Arc<crate::live2d::skeleton2d::SkeletonRig>,
+    pub skeleton_revision: u64,
+    pub skeleton_authored: std::sync::Arc<crate::live2d::skeleton2d::SkeletonPose>,
+    pub skeleton_pose: std::sync::Arc<crate::live2d::skeleton2d::SkeletonPose>,
     pub tracking_mode: Live2DTrackingMode,
     pub input_owner: Live2DInputOwner,
     /// Evaluated Live2D parameter snapshot consumed by the 2D deformer/renderer.
@@ -117,7 +144,12 @@ impl Default for Live2DSceneState {
     fn default() -> Self {
         Self {
             bones: Default::default(),
+            legacy_bone_revision: 0,
             bone_pose: Default::default(),
+            skeleton: Default::default(),
+            skeleton_revision: 0,
+            skeleton_authored: Default::default(),
+            skeleton_pose: Default::default(),
             tracking_mode: Live2DTrackingMode::Cursor,
             input_owner: Live2DInputOwner::Studio,
             params: Live2DParams::default(),
@@ -149,6 +181,7 @@ impl Default for Live2DSceneState {
 #[derive(Debug, Clone)]
 pub struct SceneState {
     pub dimension: RenderDimension,
+    pub pet_output_source: PetOutputSource,
     pub display_mode: DisplayMode,
     pub background: BackgroundMode,
     pub auto_idle: bool,
@@ -167,6 +200,7 @@ impl Default for SceneState {
     fn default() -> Self {
         Self {
             dimension: RenderDimension::Mode2D,
+            pet_output_source: PetOutputSource::FollowWorkspace,
             display_mode: DisplayMode::Studio,
             background: BackgroundMode::WhiteGrid,
             auto_idle: true,

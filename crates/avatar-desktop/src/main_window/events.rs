@@ -21,6 +21,25 @@ fn listen(
 }
 
 pub(super) fn subscribe(controller: &AppController, ui: WorkbenchSignals) {
+    // One independent, coalesced mailbox and at most one background snapshot read.
+    // The shared-tree panel and viewport never access the scene lock while rendering UI.
+    let mut skeleton_events = controller.subscribe_events(&[Bones2D, Rig, Camera]);
+    let skeleton_controller = controller.clone();
+    spawn(async move {
+        loop {
+            let snap = if let Some(snap) = skeleton_controller.try_skeleton_editor_snapshot() {
+                snap
+            } else {
+                let c = skeleton_controller.clone();
+                crate::background_task::BlockingTask::spawn(move || c.skeleton_editor_snapshot())
+                    .await
+            };
+            ui.skeleton_ui.present(snap);
+            if skeleton_events.changed().await.is_none() {
+                break;
+            }
+        }
+    });
     listen(controller, Scene, move |c| {
         let scene = c.session_scene();
         ui.workspace.set(scene.dimension);
@@ -41,6 +60,7 @@ pub(super) fn subscribe(controller: &AppController, ui: WorkbenchSignals) {
     });
     listen(controller, InputOwner, move |c| {
         ui.pet_open.set(c.desktop_pet_active());
+        ui.pet_output_source.set(c.pet_output_source());
         ui.live2d_param_rev.update(|n| *n = n.wrapping_add(1));
     });
     listen(controller, Tracking, move |c| {
@@ -126,6 +146,16 @@ pub(super) fn subscribe(controller: &AppController, ui: WorkbenchSignals) {
         // The local asynchronous loader owns the loading/error/transition signals.
         // Refresh the selection and status for a load initiated by another module.
         if ui.live2d_active_path.get() != active {
+            ui.skeleton_ui.selected.set(0);
+            ui.skeleton_ui.layer.set(0);
+            ui.skeleton_ui
+                .layer_filter
+                .set(super::live2d_bones::SkeletonLayerFilter::All);
+            ui.skeleton_ui.collider.set(0);
+            ui.skeleton_ui.viewport.set(false);
+            ui.skeleton_ui
+                .mode
+                .set(super::live2d_bones::SkeletonEditMode::Select);
             ui.live2d_active_path.set(active);
             if !ui.live2d_loading.get() {
                 ui.live2d_uploading

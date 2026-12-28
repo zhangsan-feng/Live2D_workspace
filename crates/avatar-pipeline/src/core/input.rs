@@ -1,6 +1,8 @@
 use super::AppController;
 use crate::PipelineTopic;
-use avatar_core::{Live2DInputOwner, Live2DTrackingMode, RenderDimension, input::SystemInput};
+use avatar_core::{
+    Live2DInputOwner, Live2DTrackingMode, PetOutputSource, RenderDimension, input::SystemInput,
+};
 use std::collections::BTreeMap;
 
 impl AppController {
@@ -9,6 +11,60 @@ impl AppController {
         self.scene
             .lock()
             .is_ok_and(|s| s.live2d.input_owner == Live2DInputOwner::DesktopPet)
+    }
+
+    /// Which scene source the universal transparent Desktop Pet renders.
+    pub fn pet_output_source(&self) -> PetOutputSource {
+        self.scene
+            .lock()
+            .map(|s| s.pet_output_source)
+            .unwrap_or_default()
+    }
+
+    /// Selects the universal Desktop Pet output source (FollowWorkspace / Live2D / Scene3DAs2D).
+    pub fn set_pet_output_source(&self, source: PetOutputSource) {
+        let changed = self.scene.lock().is_ok_and(|mut scene| {
+            if scene.pet_output_source == source {
+                return false;
+            }
+            scene.pet_output_source = source;
+            scene.live2d.pointer_active = false;
+            true
+        });
+        if changed {
+            self.publish_events(&[PipelineTopic::InputOwner, PipelineTopic::Scene]);
+            self.wake_gpu();
+        }
+    }
+
+    /// Resolved render dimension currently outputted by the Desktop Pet window.
+    pub fn pet_effective_dimension(&self) -> RenderDimension {
+        self.scene
+            .lock()
+            .map(|s| s.pet_output_source.resolved_dimension(s.dimension))
+            .unwrap_or(RenderDimension::Mode2D)
+    }
+
+    /// Whether the currently targeted Desktop Pet source has a loaded character ready to render.
+    /// Returns `(has_content, gpu_ready, dimension)`.
+    pub fn pet_content_status(&self) -> (bool, bool, RenderDimension) {
+        let (dim, has_3d) = self
+            .scene
+            .lock()
+            .map(|s| {
+                let d = s.pet_output_source.resolved_dimension(s.dimension);
+                let visible_3d = s.scene3d.objects.iter().any(|o| o.visible);
+                (d, visible_3d)
+            })
+            .unwrap_or((RenderDimension::Mode2D, false));
+        match dim {
+            RenderDimension::Mode2D => {
+                let loaded = self.has_live2d_rig();
+                let ready = loaded && self.live2d_gpu_ready();
+                (loaded, ready, dim)
+            }
+            RenderDimension::Mode3D => (has_3d, has_3d, dim),
+        }
     }
 
     /// Hand off input and simulation in one scene transaction. Reset stale
@@ -298,5 +354,25 @@ mod tests {
         assert!(!c.pose_active());
         assert!(c.scene.lock().unwrap().live2d.input.calibration.is_empty());
         assert!(c.calibrate_pose().is_err());
+    }
+
+    #[test]
+    fn pet_output_source_switches_between_workspace_2d_and_3d_as_2d() {
+        let c = AppController::new();
+        let mut events = c.subscribe_events(&[PipelineTopic::InputOwner]);
+        assert_eq!(c.pet_output_source(), PetOutputSource::FollowWorkspace);
+        assert_eq!(c.pet_effective_dimension(), RenderDimension::Mode2D);
+
+        c.set_dimension(RenderDimension::Mode3D);
+        assert_eq!(c.pet_effective_dimension(), RenderDimension::Mode3D);
+
+        c.set_pet_output_source(PetOutputSource::Live2D);
+        assert!(events.try_take().contains(&PipelineTopic::InputOwner));
+        assert_eq!(c.pet_effective_dimension(), RenderDimension::Mode2D);
+
+        c.set_pet_output_source(PetOutputSource::Scene3DAs2D);
+        assert_eq!(c.pet_effective_dimension(), RenderDimension::Mode3D);
+        c.set_dimension(RenderDimension::Mode2D);
+        assert_eq!(c.pet_effective_dimension(), RenderDimension::Mode3D);
     }
 }

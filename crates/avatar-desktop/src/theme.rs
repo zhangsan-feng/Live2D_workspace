@@ -18,7 +18,6 @@ pub const TEXT_MUTED: u32 = 0x687386;
 
 // Live2D 2D workspace tokens aligned with the official LangCore light studio palette.
 pub const L2D_BG_SURFACE: u32 = 0xf4f6fb;
-pub const L2D_BG_SIDEBAR: u32 = BG_PANEL;
 pub const L2D_BG_CARD: u32 = 0xf7f9fd;
 pub const L2D_BG_CONTROL: u32 = BG_CHROME;
 pub const L2D_BG_PILL: u32 = 0xeef2f9;
@@ -40,7 +39,6 @@ pub const L2D_TEXT_PRIMARY: u32 = 0x141b29;
 pub const L2D_TEXT_SECONDARY: u32 = 0x4d586e;
 pub const L2D_TEXT_MUTED: u32 = 0x6b778e;
 pub const L2D_FPS_DOT: u32 = 0x22c55e;
-pub const L2D_CARD_RADIUS: f32 = 16.0;
 pub const L2D_CONTROL_RADIUS: f32 = 10.0;
 pub const L2D_PILL_RADIUS: f32 = 999.0;
 

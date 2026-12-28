@@ -1,6 +1,6 @@
 //! Content panels for each vertical Properties tab in the Blender-style 3D workspace.
 
-use avatar_core::DisplayMode;
+use avatar_core::{DisplayMode, PetOutputSource, RenderDimension};
 use nsh_core::prelude::*;
 
 use super::{
@@ -432,9 +432,18 @@ fn object_tab(controller: AppController, ui: WorkbenchSignals) -> impl IntoEleme
 
 fn output_tab(controller: AppController, ui: WorkbenchSignals) -> impl IntoElement {
     let cam_ctrl = controller.clone();
+    let pet_open_ctrl = controller.clone();
+    let pet_src_ctrl = controller.clone();
     let studio_c = controller.clone();
     let green_c = controller.clone();
     let pet_c = controller;
+    let w3d = ui.w3d;
+
+    let pet_sources: [(&'static str, PetOutputSource); 3] = [
+        ("跟随工作区", PetOutputSource::FollowWorkspace),
+        ("3D 转 2D", PetOutputSource::Scene3DAs2D),
+        ("2D 角色", PetOutputSource::Live2D),
+    ];
 
     view()
         .flex()
@@ -442,6 +451,89 @@ fn output_tab(controller: AppController, ui: WorkbenchSignals) -> impl IntoEleme
         .w_full()
         .gap(px(6.0))
         .child(camera_panel::camera_preview_panel(cam_ctrl, ui))
+        .child(
+            panel_card()
+                .p(px(8.0))
+                .gap(px(6.0))
+                .child(
+                    text("桌宠通用输出（3D 转 2D 透明）")
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(B3D_TEXT_PRIMARY)),
+                )
+                .child(
+                    text(move || {
+                        let dim = ui
+                            .pet_output_source
+                            .get()
+                            .resolved_dimension(ui.workspace.get());
+                        let src = match dim {
+                            RenderDimension::Mode3D => "3D 转 2D 透明画面",
+                            RenderDimension::Mode2D => "2D Live2D 画面",
+                        };
+                        SharedString::from(if ui.pet_open.get() {
+                            format!("运行中 · 输出源：{src}")
+                        } else {
+                            format!("未开启 · 预设输出源：{src}")
+                        })
+                    })
+                    .text_xs()
+                    .text_color(rgb(B3D_TEXT_SECONDARY)),
+                )
+                .child(
+                    view()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap(px(4.0))
+                        .children(pet_sources.into_iter().map(move |(label, source)| {
+                            let c = pet_src_ctrl.clone();
+                            b3d_toggle(
+                                label,
+                                move || ui.pet_output_source.get() == source,
+                                move || {
+                                    ui.set_pet_output_source(&c, source);
+                                    w3d.set_hint(format!("桌宠输出源已切换：{label}"));
+                                },
+                            )
+                        })),
+                )
+                .child(
+                    view()
+                        .flex()
+                        .flex_row()
+                        .gap(px(4.0))
+                        .child(b3d_toggle(
+                            "开启桌宠",
+                            move || ui.pet_open.get(),
+                            move || {
+                                let opened = ui.toggle_pet(&pet_open_ctrl);
+                                w3d.set_hint(if opened {
+                                    "已开启通用桌宠输出（支持 3D 转 2D 透明渲染）"
+                                } else {
+                                    "已关闭桌宠输出"
+                                });
+                            },
+                        ))
+                        .child(when(
+                            move || ui.pet_open.get(),
+                            move || {
+                                b3d_toggle(
+                                    "点击穿透",
+                                    move || ui.pet_click_through.get(),
+                                    move || {
+                                        let on = ui.toggle_pet_click_through();
+                                        w3d.set_hint(if on {
+                                            "桌宠点击穿透已开启"
+                                        } else {
+                                            "桌宠点击穿透已关闭"
+                                        });
+                                    },
+                                )
+                            },
+                        )),
+                ),
+        )
         .child(
             panel_card()
                 .p(px(8.0))

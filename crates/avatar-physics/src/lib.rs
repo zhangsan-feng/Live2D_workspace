@@ -1,8 +1,9 @@
 //! Pure-CPU fixed-timestep physics simulation for 2D pendulum chains & 3D SpringBones.
 
+pub mod bones2d;
 pub mod live2d;
 pub mod pendulum;
-pub mod bones2d;
+pub mod skeleton2d;
 pub mod spring_bone;
 pub mod world;
 

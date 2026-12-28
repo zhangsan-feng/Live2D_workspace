@@ -5,8 +5,80 @@ use super::{
     widgets::*,
 };
 use avatar_core::live2d::bones::{BoneBinding, WEIGHT_GRID, WEIGHT_POINTS};
-use avatar_pipeline::{AppController, BoneEdit};
+use avatar_pipeline::{AppController, BoneEdit, SkeletonEditorSnapshot};
 use nsh_core::prelude::*;
+use std::sync::Arc;
+mod shared_tree;
+pub(crate) use shared_tree::{
+    EditMode as SkeletonEditMode, LayerFilter as SkeletonLayerFilter,
+    overlay as skeleton_viewport_overlay,
+};
+
+/// Local presentation and pending-command feedback, not a second skeleton state.
+#[derive(Clone, Copy)]
+pub(crate) struct SkeletonUiSignals {
+    pub shared_mode: Signal<bool>,
+    pub viewport: Signal<bool>,
+    pub selected: Signal<usize>,
+    pub layer: Signal<usize>,
+    pub layer_filter: Signal<SkeletonLayerFilter>,
+    pub collider: Signal<usize>,
+    pub mode: Signal<SkeletonEditMode>,
+    pub busy: Signal<bool>,
+    pub status: Signal<SharedString>,
+    pub snapshot: Signal<Option<Arc<SkeletonEditorSnapshot>>>,
+    pub radius: Signal<f32>,
+    pub strength: Signal<f32>,
+    pub erase: Signal<bool>,
+}
+impl SkeletonUiSignals {
+    pub(crate) fn new() -> Self {
+        Self {
+            shared_mode: signal(true),
+            viewport: signal(false),
+            selected: signal(0),
+            layer: signal(0),
+            layer_filter: signal(SkeletonLayerFilter::All),
+            collider: signal(0),
+            mode: signal(SkeletonEditMode::Select),
+            busy: signal(false),
+            status: signal("创建骨骼树并选择需要绑定的图层".into()),
+            snapshot: nsh_core::element::signal_with(None, nsh_core::element::SignalEquals::Never),
+            radius: signal(0.18),
+            strength: signal(0.5),
+            erase: signal(false),
+        }
+    }
+    pub(crate) fn present(self, next: SkeletonEditorSnapshot) {
+        if let Some(old) = self.snapshot.get() {
+            if old.revision > next.revision
+                || (old.revision == next.revision
+                    && (old.tree_revision > next.tree_revision
+                        || old.legacy_revision > next.legacy_revision))
+            {
+                return;
+            }
+            if old.revision == next.revision
+                && old.tree_revision == next.tree_revision
+                && old.legacy_revision == next.legacy_revision
+                && old.zoom == next.zoom
+                && old.pan == next.pan
+            {
+                return;
+            }
+        }
+        self.snapshot.set(Some(Arc::new(next)));
+    }
+    pub(crate) fn present_edit(self, next: SkeletonEditorSnapshot) {
+        if self.snapshot.get().is_none_or(|old| {
+            old.revision < next.revision
+                || old.tree_revision < next.tree_revision
+                || old.legacy_revision < next.legacy_revision
+        }) {
+            self.present(next);
+        }
+    }
+}
 
 #[derive(Clone)]
 struct EditTarget {
@@ -14,19 +86,45 @@ struct EditTarget {
     revision: u64,
     layer: String,
     status: Signal<SharedString>,
+    ui: SkeletonUiSignals,
 }
 impl EditTarget {
     fn edit(&self, edit: BoneEdit) {
-        self.status.set(SharedString::from(
-            match self
-                .controller
-                .edit_bone_binding(self.revision, &self.layer, edit)
-            {
-                Ok(true) => "已修改（请保存）".into(),
-                Ok(false) => "无变化".into(),
-                Err(e) => e,
-            },
-        ));
+        let layer = self.layer.clone();
+        self.run(move |c, r| {
+            c.edit_bone_binding(r, &layer, edit).map(|changed| {
+                if changed {
+                    "已修改（请保存）".into()
+                } else {
+                    "无变化".into()
+                }
+            })
+        });
+    }
+    fn run(
+        &self,
+        work: impl FnOnce(AppController, u64) -> Result<String, String> + Send + 'static,
+    ) {
+        if self.ui.busy.get() {
+            self.status.set("上一条编辑仍在处理，请稍候".into());
+            return;
+        }
+        self.ui.busy.set(true);
+        self.status.set("后台处理中…".into());
+        let c = self.controller.clone();
+        let r = self.revision;
+        let ui = self.ui;
+        let status = self.status;
+        spawn(async move {
+            let (result, snap) = crate::background_task::BlockingTask::spawn(move || {
+                let result = work(c.clone(), r);
+                (result, c.skeleton_editor_snapshot())
+            })
+            .await;
+            ui.present_edit(snap);
+            status.set(result.unwrap_or_else(|e| e).into());
+            ui.busy.set(false);
+        });
     }
     fn button(&self, label: impl Into<SharedString>, edit: BoneEdit) -> View {
         let target = self.clone();
@@ -36,6 +134,38 @@ impl EditTarget {
 }
 
 pub fn tab(controller: AppController, ui: WorkbenchSignals) -> impl IntoElement {
+    let shared = ui.skeleton_ui.shared_mode;
+    view()
+        .flex()
+        .flex_col()
+        .w_full()
+        .gap(px(6.0))
+        .child(
+            view()
+                .flex()
+                .flex_row()
+                .gap(px(4.0))
+                .child(l2d_pill_button(
+                    || "共享骨骼树".into(),
+                    move || shared.get(),
+                    move || shared.set(true),
+                ))
+                .child(l2d_pill_button(
+                    || "旧版图层骨骼".into(),
+                    move || !shared.get(),
+                    move || shared.set(false),
+                )),
+        )
+        .child(dynamic(move || {
+            if shared.get() {
+                vec![shared_tree::tab(controller.clone(), ui).into_element()]
+            } else {
+                vec![legacy_tab(controller.clone(), ui).into_element()]
+            }
+        }))
+}
+
+fn legacy_tab(controller: AppController, ui: WorkbenchSignals) -> impl IntoElement {
     let layer = signal(0usize);
     let bone = signal(0usize);
     let joint = signal(0usize);
@@ -53,9 +183,10 @@ pub fn tab(controller: AppController, ui: WorkbenchSignals) -> impl IntoElement 
                 .text_color(rgb(L2D_TEXT_SECONDARY)),
         )
         .child(dynamic(move || {
-            let _ = ui.live2d_revision.get();
-            let _ = ui.bone_revision.get();
-            let (revision, rig, layers) = controller.bone_editor_snapshot();
+            let Some(snap) = ui.skeleton_ui.snapshot.get() else {
+                return vec![text("正在读取骨骼快照…").into_element()];
+            };
+            let (revision, rig, layers) = (snap.revision, &snap.legacy, &snap.layers);
             if layers.is_empty() {
                 return vec![text("请先加载角色").into_element()];
             }
@@ -126,19 +257,15 @@ pub fn tab(controller: AppController, ui: WorkbenchSignals) -> impl IntoElement 
                 revision,
                 layer: entry.id.clone(),
                 status,
+                ui: ui.skeleton_ui,
             };
-            let saver = controller.clone();
+            let saver = target.clone();
             elements.push(
                 l2d_pill_button(
                     || SharedString::from("保存当前角色骨骼配置"),
                     || false,
                     move || {
-                        status.set(SharedString::from(
-                            match saver.save_bone_bindings(revision) {
-                                Ok(_) => "已保存".into(),
-                                Err(e) => e,
-                            },
-                        ));
+                        saver.run(|c, r| c.save_bone_bindings(r).map(|_| "已保存".into()));
                     },
                 )
                 .into_element(),

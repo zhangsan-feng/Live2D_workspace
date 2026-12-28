@@ -79,25 +79,34 @@ pub enum RenderSurfaceMode {
     /// Full Studio editor viewport (2D/3D switching, procedural grid/checkerboard, wireframe, pan/zoom).
     #[default]
     Studio,
-    /// Native transparent desktop-pet surface: always 2D, true `alpha = 0` clear, no grid/checkerboard/wireframe.
+    /// Universal transparent desktop-pet output surface: renders either 2D Live2D or
+    /// 3D-to-2D clean transparent output according to `pet_output_source` with true `alpha = 0` clear.
     TransparentPet,
     /// Embedded live 3D-to-2D Render Preview viewport inside the 3D Render Properties panel.
     Preview3D2D,
 }
 
 impl RenderSurfaceMode {
-    fn drives_live2d(self, owner: Live2DInputOwner) -> bool {
-        matches!(
-            (self, owner),
-            (Self::Studio, Live2DInputOwner::Studio)
-                | (Self::TransparentPet, Live2DInputOwner::DesktopPet)
-        )
+    fn drives_live2d(self, owner: Live2DInputOwner, pet_dim: RenderDimension) -> bool {
+        match (self, owner) {
+            (Self::Studio, Live2DInputOwner::Studio) => true,
+            // When the desktop pet outputs 3D-to-2D, Studio retains 2D Live2D ownership.
+            (Self::Studio, Live2DInputOwner::DesktopPet) => pet_dim != RenderDimension::Mode2D,
+            (Self::TransparentPet, Live2DInputOwner::DesktopPet) => {
+                pet_dim == RenderDimension::Mode2D
+            }
+            _ => false,
+        }
     }
 
     /// The passive viewport displays the same scene's editable parameters, not
     /// the other window's transient mouse/physics animation. No second scene.
-    fn live2d_preview(self, state: &Live2DSceneState) -> (Live2DParams, f32, bool) {
-        let drives = self.drives_live2d(state.input_owner);
+    fn live2d_preview(
+        self,
+        state: &Live2DSceneState,
+        pet_dim: RenderDimension,
+    ) -> (Live2DParams, f32, bool) {
+        let drives = self.drives_live2d(state.input_owner, pet_dim);
         if drives {
             (state.params.clone(), state.elapsed_sec, false)
         } else {
@@ -124,6 +133,8 @@ pub struct AvatarRenderPipeline {
     last_eval_rig_rev: u64,
     last_bones: Arc<avatar_core::live2d::bones::BoneRig>,
     last_bone_pose: avatar_core::live2d::bones::BonePose,
+    last_skeleton: Arc<avatar_core::live2d::skeleton2d::SkeletonRig>,
+    last_skeleton_pose: Arc<avatar_core::live2d::skeleton2d::SkeletonPose>,
     frame_pacing: FramePacing,
     next_interval: Option<Duration>,
     pipeline_3d: Option<Pipeline3D>,
@@ -151,6 +162,8 @@ impl AvatarRenderPipeline {
             last_eval_rig_rev: 0,
             last_bones: Default::default(),
             last_bone_pose: Default::default(),
+            last_skeleton: Default::default(),
+            last_skeleton_pose: Default::default(),
             frame_pacing: FramePacing::new(Instant::now()),
             next_interval: Some(ACTIVE_FRAME_INTERVAL),
             pipeline_3d: None,
@@ -288,15 +301,16 @@ impl StageRenderer for AvatarRenderPipeline {
 
         let is_pet = self.surface_mode == RenderSurfaceMode::TransparentPet;
         let is_preview_3d = self.surface_mode == RenderSurfaceMode::Preview3D2D;
+        let pet_dim = guard.pet_output_source.resolved_dimension(guard.dimension);
         let dimension = if is_pet {
-            RenderDimension::Mode2D
+            pet_dim
         } else if is_preview_3d {
             RenderDimension::Mode3D
         } else {
             guard.dimension
         };
         if dimension == RenderDimension::Mode2D
-            && self.surface_mode.drives_live2d(guard.live2d.input_owner)
+            && self.surface_mode.drives_live2d(guard.live2d.input_owner, pet_dim)
         {
             let enable_idle = guard.auto_idle;
             guard.params.step_idle(dt_secs, enable_idle);
@@ -343,11 +357,17 @@ impl StageRenderer for AvatarRenderPipeline {
                     (guard.zoom, guard.offset)
                 };
                 let (live2d_params, elapsed_sec, passive_preview) =
-                    self.surface_mode.live2d_preview(&guard.live2d);
+                    self.surface_mode.live2d_preview(&guard.live2d, pet_dim);
                 let head9axis = guard.live2d.head9axis_enabled;
                 let show_wireframe = !is_pet && guard.live2d.show_wireframe;
                 let layer_rev = guard.live2d.layer_revision;
                 let bones = guard.live2d.bones.clone();
+                let skeleton = guard.live2d.skeleton.clone();
+                let skeleton_pose = if passive_preview {
+                    guard.live2d.skeleton_authored.clone()
+                } else {
+                    guard.live2d.skeleton_pose.clone()
+                };
                 let bone_pose = if passive_preview {
                     Default::default()
                 } else {
@@ -401,6 +421,8 @@ impl StageRenderer for AvatarRenderPipeline {
                     let deform_dirty = passive_preview != self.last_passive_preview
                         || !Arc::ptr_eq(&bones, &self.last_bones)
                         || bone_pose != self.last_bone_pose
+                        || !Arc::ptr_eq(&skeleton, &self.last_skeleton)
+                        || !Arc::ptr_eq(&skeleton_pose, &self.last_skeleton_pose)
                         || params_changed
                         || (!manual_static && deformer.has_time_animated_geometry())
                         || self.last_eval_layer_rev != layer_rev
@@ -408,6 +430,7 @@ impl StageRenderer for AvatarRenderPipeline {
                         || self.last_eval_rig_rev != self.live2d_loaded_rev;
 
                     if deform_dirty {
+                        deformer.sync_shared_skeleton(&skeleton);
                         deformer.evaluate(
                             &live2d_params,
                             elapsed_sec,
@@ -415,9 +438,21 @@ impl StageRenderer for AvatarRenderPipeline {
                             &hidden_layers,
                             &mut self.live2d_frame,
                         );
-                        deformer.apply_bone_skin(&bones, &bone_pose, &mut self.live2d_frame);
+                        deformer.apply_bone_skin(
+                            &bones,
+                            &bone_pose,
+                            &skeleton,
+                            &mut self.live2d_frame,
+                        );
+                        deformer.apply_shared_skeleton(
+                            &skeleton,
+                            &skeleton_pose,
+                            &mut self.live2d_frame,
+                        );
                         self.last_bones = bones;
                         self.last_bone_pose = bone_pose;
+                        self.last_skeleton = skeleton;
+                        self.last_skeleton_pose = skeleton_pose;
                         self.last_eval_params = Some(live2d_params);
                         self.last_passive_preview = passive_preview;
                         self.last_eval_layer_rev = layer_rev;
@@ -535,7 +570,17 @@ impl StageRenderer for AvatarRenderPipeline {
                             wgpu::Color::TRANSPARENT
                         }
                     };
-                    if is_preview_3d {
+                    if is_pet {
+                        // Universal transparent pet output: clean 3D-to-2D render with true alpha = 0 clear.
+                        p.render_preview_2d(
+                            ctx,
+                            encoder,
+                            surface,
+                            wgpu::Color::TRANSPARENT,
+                            &lights,
+                            &scene,
+                        );
+                    } else if is_preview_3d {
                         p.render_preview_2d(ctx, encoder, surface, preview_clear, &lights, &scene);
                     } else {
                         let effective_clear = if scene.render_options.preview_2d_mode {

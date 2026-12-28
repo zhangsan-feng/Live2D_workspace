@@ -1,7 +1,7 @@
 //! Native Rust port of the `banana-live2d-player` 2.5D rigging, deformation, and motion kernel.
 
-pub mod deformer;
 pub mod bones;
+pub mod deformer;
 pub mod grip_glue;
 pub mod keyforms;
 pub mod manifest;
@@ -9,15 +9,16 @@ pub mod math;
 pub mod motion;
 pub mod params;
 pub mod roles;
+pub mod skeleton2d;
 
 pub use deformer::{Live2DDeformState, Live2DDrawItem, Live2DFrameOutput, Live2DVertex};
 pub use manifest::{
-    AngleFade, ArmSwingConfig, EyeGazeConfig, Head9AxisConfig, Head9AxisDeformer,
-    HeadRangeConfig, JawMeshConfig, MouthProfile, PartBlendMode, PartBounds, PartDrape, PartGrip,
-    PartGripMode, PartMesh, PartMeta, PhysicsChainSpec, PhysicsIntensity, PhysicsNode,
-    PhysicsOutput, PhysicsSignal, PhysicsTerm, RenderConfig, RigBlend, RigBlendDeformerTarget,
-    RigBlendPartTarget, RigBustConfig, RigCapabilities, RigGlue, RigKeyforms, RigManifest,
-    VertexBrush, VertexOffsets, VertexShape,
+    AngleFade, ArmSwingConfig, EyeGazeConfig, Head9AxisConfig, Head9AxisDeformer, HeadRangeConfig,
+    JawMeshConfig, MouthProfile, PartBlendMode, PartBounds, PartDrape, PartGrip, PartGripMode,
+    PartMesh, PartMeta, PhysicsChainSpec, PhysicsIntensity, PhysicsNode, PhysicsOutput,
+    PhysicsSignal, PhysicsTerm, RenderConfig, RigBlend, RigBlendDeformerTarget, RigBlendPartTarget,
+    RigBustConfig, RigCapabilities, RigGlue, RigKeyforms, RigManifest, VertexBrush, VertexOffsets,
+    VertexShape,
 };
 pub use motion::{
     Live2DMotionPlayer, MotionBeat, MotionClip, MotionKeyframe, builtin_motion_clips,

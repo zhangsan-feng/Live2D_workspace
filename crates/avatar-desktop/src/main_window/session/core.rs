@@ -44,7 +44,7 @@ impl Default for LayoutPreferences {
             mode: DisplayMode::Studio,
             background_2d: BackgroundMode::WhiteGrid,
             library_open: false,
-            inspector_tab: Live2DInspectorTab::Params,
+            inspector_tab: Live2DInspectorTab::default(),
             camera_preset: Live2DCameraPreset::FullBody,
             light_angle_deg: 30,
             show_textures: false,
@@ -147,12 +147,25 @@ mod tests {
     }
 
     #[test]
-    fn old_expression_tab_becomes_parameter_inspector() {
-        let old: DesktopSession =
+    fn right_dock_tabs_deserialize_in_session() {
+        let vp: DesktopSession =
+            serde_json::from_str(r#"{"version":1,"layout":{"inspector_tab":"Viewport"}}"#).unwrap();
+        assert_eq!(vp.layout.inspector_tab, Live2DInspectorTab::Viewport);
+
+        let expr: DesktopSession =
             serde_json::from_str(r#"{"version":1,"layout":{"inspector_tab":"Expression"}}"#)
                 .unwrap();
-        assert_eq!(old.layout.inspector_tab, Live2DInspectorTab::Params);
-        assert!(!old.layout.library_open);
+        assert_eq!(expr.layout.inspector_tab, Live2DInspectorTab::Expression);
+        assert!(!expr.layout.library_open);
+
+        let tracking: DesktopSession =
+            serde_json::from_str(r#"{"version":1,"layout":{"inspector_tab":"Tracking"}}"#)
+                .unwrap();
+        assert_eq!(tracking.layout.inspector_tab, Live2DInspectorTab::Tracking);
+
+        let pet: DesktopSession =
+            serde_json::from_str(r#"{"version":1,"layout":{"inspector_tab":"Pet"}}"#).unwrap();
+        assert_eq!(pet.layout.inspector_tab, Live2DInspectorTab::Pet);
     }
 
     #[test]

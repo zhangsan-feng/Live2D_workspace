@@ -38,6 +38,7 @@ pub fn viewport_stage(
     let up_ctrl = controller.clone();
     let leave_ctrl = controller.clone();
     let overlay_ctrl = controller.clone();
+    let skeleton_ctrl = controller.clone();
     let overlay_3d_ctrl = controller;
     let last_drag = Rc::new(Cell::new(None::<[f32; 2]>));
     let leave_drag = last_drag.clone();
@@ -102,6 +103,15 @@ pub fn viewport_stage(
                 })
                 .on_mouse_move(move |event: &MouseEvent| {
                     let pos = [event.position.x.0, event.position.y.0];
+                    if !ui.is_3d() && ui.l2d_dock.active_resize.get().is_some() {
+                        last_drag.set(None);
+                        return;
+                    }
+                    if !ui.is_3d() && ui.skeleton_ui.shared_mode.get() && ui.skeleton_ui.viewport.get()
+                        && ui.live2d_inspector_tab.get()==super::live2d_inspector::Live2DInspectorTab::Bones {
+                        last_drag.set(None);
+                        return;
+                    }
                     if ui.is_3d() {
                         if ui.w3d.active_resize.get().is_some() {
                             last_drag.set(None);
@@ -194,6 +204,11 @@ pub fn viewport_stage(
                 .w_full()
                 .min_h(px(0.0))
                 .overflow_hidden()
+                .child(when(
+                    move || !ui.is_3d() && ui.live2d_inspector_tab.get()==super::live2d_inspector::Live2DInspectorTab::Bones
+                        && ui.skeleton_ui.shared_mode.get() && ui.skeleton_ui.viewport.get() && !ui.live2d_loading.get() && !ui.live2d_uploading.get(),
+                    move || super::live2d_bones::skeleton_viewport_overlay(skeleton_ctrl.clone(),ui),
+                ))
                 .child(when(
                     move || !ui.is_3d(),
                     move || live2d_overlay::viewport_overlays(overlay_ctrl.clone(), ui),

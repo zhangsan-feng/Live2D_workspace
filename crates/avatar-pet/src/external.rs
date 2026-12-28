@@ -5,7 +5,7 @@ use std::{
     rc::Rc,
 };
 
-use avatar_core::Live2DTrackingMode;
+use avatar_core::{Live2DTrackingMode, RenderDimension};
 use avatar_pipeline::AppController;
 use nsh_core::{
     desktop::WindowKind,
@@ -28,7 +28,9 @@ pub fn open_attached(
 ) -> bool {
     // Establish ownership before the new window can poll the pointer.
     controller.set_desktop_pet_active(true);
-    if controller.tracking_mode() != Live2DTrackingMode::Cursor {
+    if controller.pet_effective_dimension() == RenderDimension::Mode2D
+        && controller.tracking_mode() != Live2DTrackingMode::Cursor
+    {
         controller.set_live2d_tracking_mode(Live2DTrackingMode::Cursor);
     }
 

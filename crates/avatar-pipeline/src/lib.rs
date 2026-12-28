@@ -5,3 +5,4 @@ pub use event_bus::{EventSubscription, PipelineTopic};
 pub mod live2d_data;
 pub use core::BoneEdit;
 pub use core::{AppController, BuiltinAction3D, IkInfo3D, MorphInfo3D, TimelineSnapshot3D};
+pub use core::{SkeletonEdit, SkeletonEditorSnapshot};

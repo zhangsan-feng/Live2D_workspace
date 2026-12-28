@@ -5,6 +5,7 @@ mod events;
 mod face_tracking;
 mod live2d_bar;
 mod live2d_bones;
+mod live2d_dock;
 mod live2d_inspector;
 mod live2d_inspector_tabs;
 mod live2d_layers_tab;
@@ -12,7 +13,6 @@ mod live2d_overlay;
 mod live2d_parameters;
 mod live2d_sidebar;
 mod live2d_switch;
-mod live2d_top_bar;
 mod session;
 mod stage;
 mod title_bar;
@@ -23,7 +23,7 @@ mod workspace_pointer;
 
 use std::time::Duration;
 
-use avatar_core::{BackgroundMode, DisplayMode, Live2DTrackingMode, RenderDimension};
+use avatar_core::{BackgroundMode, DisplayMode, Live2DTrackingMode, PetOutputSource, RenderDimension};
 use nsh_core::{
     desktop::{WindowAttributes, WindowKind, WindowPosition},
     element::desktop,
@@ -58,6 +58,7 @@ pub struct WorkbenchSignals {
     pub import_status: Signal<SharedString>,
     pub live2d_revision: Signal<u32>,
     pub bone_revision: Signal<u32>,
+    pub(crate) skeleton_ui: live2d_bones::SkeletonUiSignals,
     pub live2d_status: Signal<SharedString>,
     pub live2d_active_path: Signal<SharedString>,
     pub live2d_request: Signal<u64>,
@@ -73,10 +74,10 @@ pub struct WorkbenchSignals {
     pub(crate) settings_category: Signal<crate::settings_window::SettingsCategory>,
     pub(crate) pet_open: Signal<bool>,
     pub(crate) pet_click_through: Signal<bool>,
+    pub(crate) pet_output_source: Signal<PetOutputSource>,
     pub live2d_library_open: Signal<bool>,
-    pub live2d_expressions_open: Signal<bool>,
-    pub live2d_bg_menu_open: Signal<bool>,
     pub live2d_inspector_tab: Signal<live2d_inspector::Live2DInspectorTab>,
+    pub l2d_dock: live2d_dock::Live2DDockSignals,
     pub live2d_camera_preset: Signal<Live2DCameraPreset>,
     pub live2d_bg_mode: Signal<BackgroundMode>,
     pub live2d_zoom_pct: Signal<i32>,
@@ -118,6 +119,7 @@ impl WorkbenchSignals {
             import_status: signal(SharedString::from("尚未导入模型")),
             live2d_revision: signal(0),
             bone_revision: signal(0),
+            skeleton_ui: live2d_bones::SkeletonUiSignals::new(),
             live2d_status: signal(SharedString::from("未加载角色")),
             live2d_active_path: signal(SharedString::from("")),
             live2d_request: signal(0),
@@ -133,10 +135,10 @@ impl WorkbenchSignals {
             settings_category: signal(Default::default()),
             pet_open: signal(false),
             pet_click_through: signal(false),
+            pet_output_source: signal(PetOutputSource::FollowWorkspace),
             live2d_library_open: signal(false),
-            live2d_expressions_open: signal(true),
-            live2d_bg_menu_open: signal(false),
-            live2d_inspector_tab: signal(live2d_inspector::Live2DInspectorTab::Params),
+            live2d_inspector_tab: signal(live2d_inspector::Live2DInspectorTab::default()),
+            l2d_dock: live2d_dock::Live2DDockSignals::new(),
             live2d_camera_preset: signal(Live2DCameraPreset::FullBody),
             live2d_bg_mode: signal(BackgroundMode::WhiteGrid),
             live2d_zoom_pct: signal(100),
@@ -180,6 +182,52 @@ impl WorkbenchSignals {
 
     pub fn is_3d(self) -> bool {
         self.workspace.get() == RenderDimension::Mode3D
+    }
+
+    pub(crate) fn pet_owns_2d(self) -> bool {
+        self.pet_open.get()
+            && self
+                .pet_output_source
+                .get()
+                .resolved_dimension(self.workspace.get())
+                == RenderDimension::Mode2D
+    }
+
+    pub(crate) fn toggle_pet(self, controller: &AppController) -> bool {
+        if self.pet_open.get() {
+            crate::external::close_pet();
+            self.pet_open.set(false);
+            self.pet_click_through.set(false);
+            false
+        } else {
+            self.pet_click_through.set(false);
+            let opened = crate::external::open_pet(
+                controller.clone(),
+                Box::new(move || {
+                    self.pet_open.set(false);
+                    self.pet_click_through.set(false);
+                }),
+                Box::new(move |enabled| self.pet_click_through.set(enabled)),
+            );
+            self.pet_open.set(opened);
+            opened
+        }
+    }
+
+    pub(crate) fn toggle_pet_click_through(self) -> bool {
+        let next = !self.pet_click_through.get();
+        self.pet_click_through.set(next);
+        crate::external::set_pet_click_through(next);
+        next
+    }
+
+    pub(crate) fn set_pet_output_source(
+        self,
+        controller: &AppController,
+        source: PetOutputSource,
+    ) {
+        controller.set_pet_output_source(source);
+        self.pet_output_source.set(source);
     }
 
     #[cfg(test)]
@@ -256,7 +304,7 @@ fn build_workbench() -> impl IntoElement {
 
     let input_ctrl = controller.clone();
     let _input_timer = set_interval(Duration::from_millis(33), move || {
-        if !ui.pet_open.get() && input_ctrl.system_input_enabled() {
+        if !ui.pet_owns_2d() && input_ctrl.system_input_enabled() {
             input_ctrl.submit_system_input(avatar_input::sample());
         }
     });
@@ -278,7 +326,7 @@ fn build_workbench() -> impl IntoElement {
     // Refresh visible parameter readouts from the evaluated animation state.
     let _param_timer = set_interval(Duration::from_millis(160), move || {
         if !ui.is_3d()
-            && !ui.pet_open.get()
+            && !ui.pet_owns_2d()
             && ui.live2d_inspector_tab.get() == live2d_inspector::Live2DInspectorTab::Params
             && ui.live2d_mode.get() != Live2DTrackingMode::Manual
             && ui.live2d_fps.get() > 0
@@ -310,11 +358,8 @@ fn build_workbench() -> impl IntoElement {
     let layout_pointer = pointer.clone();
     let pointer_ctrl = controller.clone();
     let leave_ctrl = controller.clone();
-    let sidebar_ctrl = controller.clone();
     let inspector_ctrl = controller.clone();
     let menu_ctrl = controller.clone();
-    let top_bar_ctrl = controller.clone();
-    let bg_menu_ctrl = controller.clone();
     let header_3d_ctrl = controller.clone();
     let timeline_ctrl = controller.clone();
     let status_3d_ctrl = controller.clone();
@@ -332,10 +377,6 @@ fn build_workbench() -> impl IntoElement {
             })
         })
         .child(title_bar::title_bar(controller.clone(), ui))
-        .child(when(
-            move || !ui.is_3d(),
-            move || live2d_top_bar::top_menu_bar(top_bar_ctrl.clone(), ui),
-        ))
         .child(
             view()
                 .flex()
@@ -344,7 +385,13 @@ fn build_workbench() -> impl IntoElement {
                 .w_full()
                 .min_h(px(0.0))
                 .items_stretch()
-                .p(move || px(if ui.is_3d() { widgets::B3D_GAP } else { 0.0 }))
+                .p(move || {
+                    px(if ui.is_3d() {
+                        widgets::B3D_GAP
+                    } else {
+                        live2d_dock::L2D_DOCK_GAP
+                    })
+                })
                 .bg(move || {
                     rgb(if ui.is_3d() {
                         widgets::B3D_GUTTER
@@ -353,23 +400,29 @@ fn build_workbench() -> impl IntoElement {
                     })
                 })
                 .cursor(move || {
-                    if !ui.is_3d() {
-                        return Cursor::Auto;
-                    }
-                    match ui.w3d.active_resize.get() {
-                        Some(workspace_3d::ResizeSplitter::RightDock) => Cursor::ColResize,
-                        Some(
-                            workspace_3d::ResizeSplitter::Timeline
-                            | workspace_3d::ResizeSplitter::Outliner,
-                        ) => Cursor::RowResize,
-                        None => Cursor::Auto,
+                    if ui.is_3d() {
+                        match ui.w3d.active_resize.get() {
+                            Some(workspace_3d::ResizeSplitter::RightDock) => Cursor::ColResize,
+                            Some(
+                                workspace_3d::ResizeSplitter::Timeline
+                                | workspace_3d::ResizeSplitter::Outliner,
+                            ) => Cursor::RowResize,
+                            None => Cursor::Auto,
+                        }
+                    } else {
+                        match ui.l2d_dock.active_resize.get() {
+                            Some(live2d_dock::Live2DResizeSplitter::RightDock) => Cursor::ColResize,
+                            Some(live2d_dock::Live2DResizeSplitter::Library) => Cursor::RowResize,
+                            None => Cursor::Auto,
+                        }
                     }
                 })
                 .overflow_hidden()
                 .on_layout(move |bounds: &Bounds<Points>| {
                     layout_pointer.set_workspace(*bounds);
-                    ui.w3d
-                        .clamp_to_workspace([bounds.size.width.0, bounds.size.height.0]);
+                    let size = [bounds.size.width.0, bounds.size.height.0];
+                    ui.w3d.clamp_to_workspace(size);
+                    ui.l2d_dock.clamp_to_workspace(size);
                 })
                 .on_mouse_move(move |event: &MouseEvent| {
                     if ui.is_3d() {
@@ -383,26 +436,34 @@ fn build_workbench() -> impl IntoElement {
                                 ui.w3d.end_resize();
                             }
                         }
-                    } else if !ui.pet_open.get() {
+                    } else if ui.l2d_dock.active_resize.get().is_some() {
+                        if event.pressed_button == Some(MouseButton::Left) {
+                            ui.l2d_dock.apply_resize(
+                                [event.position.x.0, event.position.y.0],
+                                move_pointer.workspace_size(),
+                            );
+                        } else {
+                            ui.l2d_dock.end_resize();
+                        }
+                    } else if !ui.pet_owns_2d() {
                         move_pointer.follow(&pointer_ctrl, event);
                     }
                 })
                 .on_mouse_up(move |_: &MouseEvent| {
                     ui.w3d.end_resize();
+                    ui.l2d_dock.end_resize();
                 })
                 .on_mouse_leave(move |_: &MouseEvent| {
                     ui.w3d.end_resize();
-                    if !ui.is_3d() && !ui.pet_open.get() {
+                    ui.l2d_dock.end_resize();
+                    if !ui.is_3d() && !ui.pet_owns_2d() {
                         leave_ctrl.clear_pointer_2d();
                     }
                 })
-                .child(when(
-                    move || !ui.is_3d(),
-                    move || live2d_sidebar::sidebar(sidebar_ctrl.clone(), ui),
-                ))
-                // Persistent center column: holds Viewport (+ 3D header) above resizable 3D Timeline
+                // Persistent left/center column: Viewport (+ 2D/3D header) above resizable 3D Timeline
                 .child(
                     view()
+                        .relative()
                         .flex()
                         .flex_col()
                         .flex_1()
@@ -417,10 +478,20 @@ fn build_workbench() -> impl IntoElement {
                                 .min_w(px(0.0))
                                 .min_h(px(0.0))
                                 .rounded(move || {
-                                    px(if ui.is_3d() { widgets::B3D_RADIUS } else { 0.0 })
+                                    px(if ui.is_3d() {
+                                        widgets::B3D_RADIUS
+                                    } else {
+                                        8.0
+                                    })
                                 })
-                                .border(move || px(if ui.is_3d() { 1.0 } else { 0.0 }))
-                                .border_color(rgb(widgets::B3D_BORDER))
+                                .border(px(1.0))
+                                .border_color(move || {
+                                    rgb(if ui.is_3d() {
+                                        widgets::B3D_BORDER
+                                    } else {
+                                        widgets::L2D_BORDER
+                                    })
+                                })
                                 .overflow_hidden()
                                 .child(when(
                                     move || ui.is_3d(),
@@ -449,8 +520,16 @@ fn build_workbench() -> impl IntoElement {
                         )),
                 )
                 .child(when(
+                    move || !ui.is_3d() && ui.show_work_menu.get(),
+                    move || live2d_dock::vertical_splitter(ui),
+                ))
+                .child(when(
+                    move || !ui.is_3d() && !ui.show_work_menu.get(),
+                    move || view().flex_none().w(px(live2d_dock::L2D_DOCK_GAP)),
+                ))
+                .child(when(
                     move || !ui.is_3d(),
-                    move || live2d_inspector::inspector(inspector_ctrl.clone(), ui),
+                    move || live2d_dock::right_dock(inspector_ctrl.clone(), ui),
                 ))
                 .child(when(
                     move || ui.is_3d() && ui.show_work_menu.get(),
@@ -470,10 +549,6 @@ fn build_workbench() -> impl IntoElement {
         .child(when(
             move || ui.is_3d(),
             move || workspace_3d::status_bar(status_3d_ctrl.clone(), ui),
-        ))
-        .child(when(
-            move || !ui.is_3d() && ui.live2d_bg_menu_open.get(),
-            move || live2d_top_bar::bg_menu_popover(bg_menu_ctrl.clone(), ui),
         ))
 }
 

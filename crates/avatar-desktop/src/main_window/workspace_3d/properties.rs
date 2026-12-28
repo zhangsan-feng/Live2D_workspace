@@ -1,4 +1,4 @@
-//! Blender-style Properties editor: left vertical icon rail + right scrollable section body.
+//! 3D Properties editor: named vertical tabs + scrollable section body.
 
 use nsh_core::prelude::*;
 
@@ -6,7 +6,7 @@ use super::{active_selection_name, camera_pip, core::PropertiesTab3D, header_str
 use crate::core::AppController;
 use crate::main_window::{WorkbenchSignals, widgets::*};
 
-const RAIL_WIDTH: f32 = 30.0;
+const RAIL_WIDTH: f32 = 68.0;
 
 pub(super) fn properties_panel(controller: AppController, ui: WorkbenchSignals) -> impl IntoElement {
     let w3d = ui.w3d;
@@ -82,7 +82,7 @@ pub(super) fn properties_panel(controller: AppController, ui: WorkbenchSignals) 
                         .text_color(rgb(B3D_TEXT_PRIMARY)),
                 ),
         )
-        // Split body: vertical icon rail + pinned Render preview (when on Render tab) + scrollable stack
+        // Split body: vertical tab rail + pinned Render preview (when on Render tab) + scrollable stack
         .child(
             view()
                 .flex()
@@ -134,43 +134,53 @@ fn vertical_tab_rail(ui: WorkbenchSignals) -> impl IntoElement {
         .flex_none()
         .w(px(RAIL_WIDTH))
         .h_full()
-        .py(px(4.0))
-        .gap(px(2.0))
-        .items_center()
+        .min_h(px(0.0))
         .bg(rgb(B3D_BG_FIELD))
         .border_r(px(1.0))
         .border_color(rgb(B3D_BORDER_DARK))
-        .children(PropertiesTab3D::ALL.iter().copied().map(move |tab| {
-            view()
-                .w(px(24.0))
-                .h(px(24.0))
-                .rounded(px(B3D_CONTROL_RADIUS))
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .bg(move || {
-                    rgb(if w3d.props_tab.get() == tab {
-                        B3D_ACCENT
-                    } else {
-                        B3D_BG_FIELD
-                    })
-                })
-                .hover(|s| s.bg(rgb(B3D_BG_HOVER)))
-                .on_press(move || {
-                    w3d.props_tab.set(tab);
-                    w3d.set_hint(format!("属性页：{}", tab.title()));
-                })
-                .child(
-                    text(tab.short_icon())
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(move || {
-                            rgb(if w3d.props_tab.get() == tab {
-                                0xffffff
-                            } else {
-                                B3D_TEXT_SECONDARY
+        .child(
+            scroll().flex_1().min_h(px(0.0)).w_full().child(
+                view()
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .p(px(4.0))
+                    .gap(px(2.0))
+                    .children(PropertiesTab3D::ALL.iter().copied().map(move |tab| {
+                        view()
+                            .flex()
+                            .flex_none()
+                            .w_full()
+                            .h(px(24.0))
+                            .rounded(px(B3D_CONTROL_RADIUS))
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .bg(move || {
+                                rgb(if w3d.props_tab.get() == tab {
+                                    B3D_ACCENT
+                                } else {
+                                    B3D_BG_FIELD
+                                })
                             })
-                        }),
-                )
-        }))
+                            .hover(|s| s.bg(rgb(B3D_BG_HOVER)))
+                            .on_press(move || {
+                                w3d.props_tab.set(tab);
+                                w3d.set_hint(format!("属性页：{}", tab.title()));
+                            })
+                            .child(
+                                text(tab.label())
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(move || {
+                                        rgb(if w3d.props_tab.get() == tab {
+                                            0xffffff
+                                        } else {
+                                            B3D_TEXT_SECONDARY
+                                        })
+                                    }),
+                            )
+                    })),
+            ),
+        )
 }

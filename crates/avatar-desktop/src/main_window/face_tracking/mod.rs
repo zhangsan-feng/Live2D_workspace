@@ -5,4 +5,4 @@ mod settings;
 mod ui;
 
 pub(super) use core::Preferences;
-pub(super) use ui::panel;
+pub(super) use ui::tracking_tab;

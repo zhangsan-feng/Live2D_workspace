@@ -7,6 +7,7 @@ mod eye_gaze;
 pub mod kinematics;
 pub mod part_deform;
 mod part_deform_head;
+mod shared_skin;
 
 use std::collections::HashMap;
 
@@ -114,6 +115,8 @@ pub struct Live2DDeformState {
     static_indices: Vec<u32>,
     static_wire_indices: Vec<u32>,
     total_vertices: usize,
+    shared_skin_cache: shared_skin::SkinCache,
+    last_anchor_frames: shared_skin::SkeletonAnchorFrames,
 }
 
 impl Live2DDeformState {
@@ -403,6 +406,8 @@ impl Live2DDeformState {
             static_indices,
             static_wire_indices,
             total_vertices,
+            shared_skin_cache: Default::default(),
+            last_anchor_frames: Default::default(),
         }
     }
 
@@ -432,9 +437,14 @@ impl Live2DDeformState {
         &self,
         rig: &super::bones::BoneRig,
         pose: &super::bones::BonePose,
+        shared: &super::skeleton2d::SkeletonRig,
         out: &mut Live2DFrameOutput,
     ) {
         for part in &self.parts {
+            // Shared-tree binding takes precedence; legacy settings are retained for unbind.
+            if shared.layers.contains_key(&part.meta.id) {
+                continue;
+            }
             let Some(binding) = rig.get(&part.meta.id) else {
                 continue;
             };
@@ -454,6 +464,58 @@ impl Live2DDeformState {
                 &mut out.vertices[start..end],
                 [b.x, b.y, b.w, b.h],
             );
+        }
+    }
+
+    /// Compiles and caches shared-skeleton vertex weights, effective FFD anchors,
+    /// and per-part Physics3 double-swing suppression flags when the rig revision changes.
+    pub fn sync_shared_skeleton(&mut self, rig: &std::sync::Arc<super::skeleton2d::SkeletonRig>) {
+        let cache = &mut self.shared_skin_cache;
+        if std::sync::Arc::ptr_eq(&cache.rig, rig) {
+            return;
+        }
+        cache.parts.resize_with(self.parts.len(), || None);
+        cache.part_suppresses_physics3.resize(self.parts.len(), false);
+        let mut any_suppressed = false;
+        for (i, part) in self.parts.iter().enumerate() {
+            let binding = rig.layers.get(&part.meta.id);
+            if binding != cache.rig.layers.get(&part.meta.id) {
+                cache.parts[i] = binding.map(|b| shared_skin::compile(b, &part.uvs));
+            }
+            let suppress = rig.suppress_overlapping_physics3
+                && binding.is_some_and(|b| shared_skin::skin_uses_dynamic_bone(b, rig));
+            cache.part_suppresses_physics3[i] = suppress;
+            any_suppressed |= suppress;
+        }
+        cache.bone_anchors = (0..rig.bones.len())
+            .map(|i| rig.effective_anchor(i))
+            .collect();
+        cache.any_suppressed = any_suppressed;
+        cache.rig = rig.clone();
+    }
+
+    pub fn apply_shared_skeleton(
+        &mut self,
+        rig: &std::sync::Arc<super::skeleton2d::SkeletonRig>,
+        pose: &super::skeleton2d::SkeletonPose,
+        out: &mut Live2DFrameOutput,
+    ) {
+        self.sync_shared_skeleton(rig);
+        let cache = &self.shared_skin_cache;
+        if rig.layers.is_empty() || pose.len() != rig.bones.len() {
+            return;
+        }
+        let matrices = shared_skin::matrices(pose, &cache.bone_anchors, &self.last_anchor_frames);
+        if matrices.iter().flatten().all(|v| v.abs() < 1e-7) {
+            return;
+        }
+        for (part, weights) in self.parts.iter().zip(&cache.parts) {
+            let Some(weights) = weights else {
+                continue;
+            };
+            let start = part.base_vertex_offset as usize;
+            let end = start + part.base_positions.len() / 2;
+            shared_skin::skin(weights, &matrices, &mut out.vertices[start..end]);
         }
     }
 
@@ -580,6 +642,22 @@ impl Live2DDeformState {
             has_visible_pout,
             has_visible_tongue_out,
         );
+        self.last_anchor_frames = shared_skin::SkeletonAnchorFrames::from_kinematics(&kin);
+        let suppressed_pair = if self.shared_skin_cache.any_suppressed {
+            let sp = shared_skin::suppress_physics3_sway_params(params);
+            let sk = FrameKinematics::prepare(
+                &sp,
+                &self.manifest,
+                &self.anchors,
+                time_secs,
+                turn_on,
+                has_visible_pout,
+                has_visible_tongue_out,
+            );
+            Some((sp, sk))
+        } else {
+            None
+        };
 
         let vis_flags: Vec<bool> = self.parts.iter().map(|p| p.meta.visible).collect();
         for idx in 0..self.parts.len() {
@@ -590,12 +668,24 @@ impl Live2DDeformState {
             let grip_vis = self.grip_target_indices[idx]
                 .0
                 .is_some_and(|ti| vis_flags[ti]);
+            let (part_params, part_kin) = if let Some((sp, sk)) = &suppressed_pair
+                && self
+                    .shared_skin_cache
+                    .part_suppresses_physics3
+                    .get(idx)
+                    .copied()
+                    .unwrap_or(false)
+            {
+                (sp, sk)
+            } else {
+                (params, &kin)
+            };
             deform_single_part(
                 &mut self.parts[idx],
-                params,
+                part_params,
                 &self.manifest,
                 &self.anchors,
-                &kin,
+                part_kin,
                 &self.deformer_states,
                 grip_vis,
             );

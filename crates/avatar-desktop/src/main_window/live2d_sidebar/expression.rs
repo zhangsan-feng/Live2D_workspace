@@ -1,4 +1,4 @@
-//! Collapsible Expressions card matching the official LangCore left dock:
+//! Expressions tab hosted inside the 2D right-dock Properties panel:
 //! 2x4 expression grid, 6-key AIUEO mouth row, and expandable extras (more expressions, hands, FX).
 
 use avatar_core::live2d::{EXPRESSION_FX_PRESETS, EXPRESSION_PRESETS, VOWEL_PRESETS};
@@ -6,82 +6,16 @@ use nsh_core::prelude::*;
 
 use crate::{
     core::AppController,
-    main_window::{WorkbenchSignals, widgets::*},
+    main_window::{WorkbenchSignals, live2d_inspector::l2d_card, widgets::*},
 };
 
 const HAND_LABELS: [&str; 5] = ["放松", "张开", "指向", "握拳", "比耶"];
 
-pub(super) fn expression_card(controller: AppController, ui: WorkbenchSignals) -> impl IntoElement {
-    let expanded_ctrl = controller;
-    let more_open = signal(false);
-
-    view()
-        .flex()
-        .flex_col()
-        .flex_none()
-        .w_full()
-        .child(when(
-            move || ui.live2d_expressions_open.get(),
-            move || expanded_card(expanded_ctrl.clone(), ui, more_open),
-        ))
-        .child(when(
-            move || !ui.live2d_expressions_open.get(),
-            move || collapsed_card(ui),
-        ))
-}
-
-fn collapsed_card(ui: WorkbenchSignals) -> impl IntoElement {
-    view()
-        .flex()
-        .flex_row()
-        .flex_none()
-        .w_full()
-        .h(px(42.0))
-        .px(px(12.0))
-        .gap(px(8.0))
-        .items_center()
-        .rounded(px(L2D_CARD_RADIUS))
-        .bg(rgb(L2D_BG_CONTROL))
-        .border(px(1.0))
-        .border_color(rgb(L2D_BORDER))
-        .cursor_pointer()
-        .hover(|s| s.bg(rgb(L2D_BG_HOVER)))
-        .on_press(move || ui.live2d_expressions_open.set(true))
-        .child(
-            text("☺")
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(L2D_ACCENT)),
-        )
-        .child(
-            text("表情")
-                .text_xs()
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(L2D_TEXT_PRIMARY)),
-        )
-        .child(
-            text(move || {
-                let current = ui.live2d_expr.get();
-                let label = EXPRESSION_PRESETS
-                    .iter()
-                    .find(|p| p.id == current.as_ref())
-                    .map(|p| p.label_zh)
-                    .unwrap_or("默认");
-                SharedString::from(label)
-            })
-            .text_xs()
-            .truncate()
-            .text_color(rgb(L2D_TEXT_MUTED)),
-        )
-        .child(view().flex_1().min_w(px(0.0)))
-        .child(text("⌄").text_xs().text_color(rgb(L2D_TEXT_MUTED)))
-}
-
-fn expanded_card(
+pub(in crate::main_window) fn expression_tab(
     controller: AppController,
     ui: WorkbenchSignals,
-    more_open: Signal<bool>,
 ) -> impl IntoElement {
+    let more_open = signal(false);
     let expr_ctrl = controller.clone();
     let vowel_ctrl = controller.clone();
     let extras_ctrl = controller;
@@ -89,126 +23,69 @@ fn expanded_card(
     view()
         .flex()
         .flex_col()
-        .flex_none()
         .w_full()
-        .p(px(12.0))
-        .gap(px(9.0))
-        .rounded(px(L2D_CARD_RADIUS))
-        .bg(rgb(L2D_BG_CONTROL))
-        .border(px(1.0))
-        .border_color(rgb(L2D_BORDER))
-        // Card header: ☺ 表情  ⌃
+        .gap(px(10.0))
+        // Card 1: Primary 2x4 expression grid
         .child(
-            view()
-                .flex()
-                .flex_row()
-                .w_full()
-                .items_center()
-                .justify_between()
-                .child(
-                    view()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(6.0))
-                        .child(
-                            text("☺")
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(L2D_ACCENT)),
+            l2d_card("常用表情").child(
+                view()
+                    .grid()
+                    .grid_cols(2)
+                    .w_full()
+                    .gap(px(6.0))
+                    .children(EXPRESSION_PRESETS.iter().take(8).map(|preset| {
+                        let c = expr_ctrl.clone();
+                        let id = preset.id;
+                        let label = preset.label_zh;
+                        expr_button(
+                            label,
+                            move || ui.live2d_expr.get().as_ref() == id,
+                            move || {
+                                c.apply_live2d_expression(id);
+                                ui.live2d_expr.set(SharedString::from(id));
+                                ui.live2d_vowel.set(SharedString::from("REST"));
+                            },
                         )
-                        .child(
-                            text("表情")
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(L2D_TEXT_PRIMARY)),
-                        ),
-                )
-                .child(
-                    view()
-                        .flex()
-                        .w(px(22.0))
-                        .h(px(22.0))
-                        .rounded(px(L2D_PILL_RADIUS))
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(L2D_BG_HOVER)))
-                        .on_press(move || ui.live2d_expressions_open.set(false))
-                        .child(text("⌃").text_xs().text_color(rgb(L2D_TEXT_MUTED))),
-                ),
+                        .into_element()
+                    })),
+            ),
         )
-        // Primary 2x4 expression grid
+        // Card 2: AIUEO mouth shape row
         .child(
-            view()
-                .grid()
-                .grid_cols(2)
-                .w_full()
-                .gap(px(6.0))
-                .children(EXPRESSION_PRESETS.iter().take(8).map(|preset| {
-                    let c = expr_ctrl.clone();
-                    let id = preset.id;
-                    let label = preset.label_zh;
-                    expr_button(
-                        label,
-                        move || ui.live2d_expr.get().as_ref() == id,
-                        move || {
-                            c.apply_live2d_expression(id);
-                            ui.live2d_expr.set(SharedString::from(id));
-                            ui.live2d_vowel.set(SharedString::from("REST"));
-                        },
-                    )
-                    .into_element()
-                })),
+            l2d_card("口型").child(
+                view()
+                    .flex()
+                    .flex_row()
+                    .w_full()
+                    .gap(px(4.0))
+                    .children(VOWEL_PRESETS.iter().map(|preset| {
+                        let c = vowel_ctrl.clone();
+                        let id = preset.id;
+                        let label = preset.label;
+                        vowel_button(
+                            label,
+                            move || ui.live2d_vowel.get().as_ref() == id,
+                            move || {
+                                c.apply_live2d_vowel(id);
+                                ui.live2d_vowel.set(SharedString::from(id));
+                            },
+                        )
+                        .into_element()
+                    })),
+            ),
         )
-        // AIUEO mouth shape row
+        // Card 3: Expandable extra expressions, hands & FX (scrolls naturally with Properties)
         .child(
             view()
                 .flex()
                 .flex_col()
                 .w_full()
-                .pt(px(8.0))
-                .gap(px(6.0))
-                .border_t(px(1.0))
-                .border_color(rgb(L2D_SEPARATOR))
-                .child(
-                    text("口型")
-                        .text_xs()
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(L2D_TEXT_MUTED)),
-                )
-                .child(
-                    view()
-                        .flex()
-                        .flex_row()
-                        .w_full()
-                        .gap(px(4.0))
-                        .children(VOWEL_PRESETS.iter().map(|preset| {
-                            let c = vowel_ctrl.clone();
-                            let id = preset.id;
-                            let label = preset.label;
-                            vowel_button(
-                                label,
-                                move || ui.live2d_vowel.get().as_ref() == id,
-                                move || {
-                                    c.apply_live2d_vowel(id);
-                                    ui.live2d_vowel.set(SharedString::from(id));
-                                },
-                            )
-                            .into_element()
-                        })),
-                ),
-        )
-        // Compact footer row (mirrors official bottom action row) toggling extra expressions, hands & FX
-        .child(
-            view()
-                .flex()
-                .flex_col()
-                .w_full()
-                .pt(px(8.0))
+                .p(px(12.0))
                 .gap(px(8.0))
-                .border_t(px(1.0))
-                .border_color(rgb(L2D_SEPARATOR))
+                .rounded(px(6.0))
+                .bg(rgb(L2D_BG_CARD))
+                .border(px(1.0))
+                .border_color(rgb(L2D_BORDER_SOFT))
                 .child(
                     view()
                         .flex()
@@ -222,14 +99,14 @@ fn expanded_card(
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .truncate()
-                                .text_color(rgb(L2D_TEXT_MUTED)),
+                                .text_color(rgb(L2D_TEXT_SECONDARY)),
                         )
                         .child(
                             view()
                                 .flex()
                                 .flex_none()
-                                .h(px(26.0))
-                                .px(px(10.0))
+                                .h(px(24.0))
+                                .px(px(9.0))
                                 .items_center()
                                 .justify_center()
                                 .rounded(px(L2D_PILL_RADIUS))
@@ -275,87 +152,85 @@ fn extra_controls(controller: AppController, ui: WorkbenchSignals) -> impl IntoE
     let hand_ctrl = controller.clone();
     let fx_ctrl = controller;
 
-    scroll().w_full().max_h(px(210.0)).child(
-        view()
-            .flex()
-            .flex_col()
-            .w_full()
-            .gap(px(8.0))
-            .child(
-                view()
-                    .grid()
-                    .grid_cols(2)
-                    .w_full()
-                    .gap(px(5.0))
-                    .children(EXPRESSION_PRESETS.iter().skip(8).map(move |preset| {
-                        let c = more_ctrl.clone();
-                        let id = preset.id;
+    view()
+        .flex()
+        .flex_col()
+        .w_full()
+        .gap(px(8.0))
+        .child(
+            view()
+                .grid()
+                .grid_cols(2)
+                .w_full()
+                .gap(px(5.0))
+                .children(EXPRESSION_PRESETS.iter().skip(8).map(move |preset| {
+                    let c = more_ctrl.clone();
+                    let id = preset.id;
+                    expr_button(
+                        preset.label_zh,
+                        move || ui.live2d_expr.get().as_ref() == id,
+                        move || {
+                            c.apply_live2d_expression(id);
+                            ui.live2d_expr.set(SharedString::from(id));
+                            ui.live2d_vowel.set(SharedString::from("REST"));
+                        },
+                    )
+                })),
+        )
+        .child(
+            view()
+                .flex()
+                .flex_col()
+                .w_full()
+                .pt(px(6.0))
+                .gap(px(6.0))
+                .border_t(px(1.0))
+                .border_color(rgb(L2D_SEPARATOR))
+                .child(
+                    text("手势")
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(L2D_TEXT_MUTED)),
+                )
+                .child(hand_gesture_row("右手", false, hand_ctrl.clone(), ui))
+                .child(hand_gesture_row("左手", true, hand_ctrl, ui)),
+        )
+        .child(
+            view()
+                .flex()
+                .flex_col()
+                .w_full()
+                .pt(px(6.0))
+                .gap(px(6.0))
+                .border_t(px(1.0))
+                .border_color(rgb(L2D_SEPARATOR))
+                .child(
+                    text("表情特效")
+                        .text_xs()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(L2D_TEXT_MUTED)),
+                )
+                .child(view().grid().grid_cols(2).w_full().gap(px(5.0)).children(
+                    EXPRESSION_FX_PRESETS.iter().map(|fx| {
+                        let c = fx_ctrl.clone();
+                        let check_c = fx_ctrl.clone();
+                        let id = fx.id;
+                        let label = fx.label_zh;
                         expr_button(
-                            preset.label_zh,
-                            move || ui.live2d_expr.get().as_ref() == id,
+                            label,
                             move || {
-                                c.apply_live2d_expression(id);
-                                ui.live2d_expr.set(SharedString::from(id));
-                                ui.live2d_vowel.set(SharedString::from("REST"));
+                                let _ = ui.live2d_fx_rev.get();
+                                check_c.is_live2d_fx_active(id)
+                            },
+                            move || {
+                                c.toggle_live2d_fx(id);
+                                ui.live2d_fx_rev.update(|n| *n = n.wrapping_add(1));
                             },
                         )
-                    })),
-            )
-            .child(
-                view()
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .pt(px(6.0))
-                    .gap(px(6.0))
-                    .border_t(px(1.0))
-                    .border_color(rgb(L2D_SEPARATOR))
-                    .child(
-                        text("手势")
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(L2D_TEXT_MUTED)),
-                    )
-                    .child(hand_gesture_row("右手", false, hand_ctrl.clone(), ui))
-                    .child(hand_gesture_row("左手", true, hand_ctrl, ui)),
-            )
-            .child(
-                view()
-                    .flex()
-                    .flex_col()
-                    .w_full()
-                    .pt(px(6.0))
-                    .gap(px(6.0))
-                    .border_t(px(1.0))
-                    .border_color(rgb(L2D_SEPARATOR))
-                    .child(
-                        text("表情特效")
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(L2D_TEXT_MUTED)),
-                    )
-                    .child(view().grid().grid_cols(2).w_full().gap(px(5.0)).children(
-                        EXPRESSION_FX_PRESETS.iter().map(|fx| {
-                            let c = fx_ctrl.clone();
-                            let check_c = fx_ctrl.clone();
-                            let id = fx.id;
-                            let label = fx.label_zh;
-                            expr_button(
-                                label,
-                                move || {
-                                    let _ = ui.live2d_fx_rev.get();
-                                    check_c.is_live2d_fx_active(id)
-                                },
-                                move || {
-                                    c.toggle_live2d_fx(id);
-                                    ui.live2d_fx_rev.update(|n| *n = n.wrapping_add(1));
-                                },
-                            )
-                            .into_element()
-                        }),
-                    )),
-            ),
-    )
+                        .into_element()
+                    }),
+                )),
+        )
 }
 
 fn expr_button(

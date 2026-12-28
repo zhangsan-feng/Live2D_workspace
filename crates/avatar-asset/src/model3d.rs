@@ -19,10 +19,20 @@ pub(super) fn z_up(v: Vec3) -> Vec3 {
 
 pub fn discover_models_3d() -> Vec<DiscoveredModel3D> {
     let mut found = Vec::new();
-    let roots = [PathBuf::from("models/3D"), PathBuf::from("data/models/3D")];
+    let mut seen_roots = std::collections::HashSet::new();
+    let roots = [
+        crate::live2d::application_models_dir().join("3D"),
+        avatar_core::data_dir().join("models").join("3D"),
+        PathBuf::from("models/3D"),
+        PathBuf::from("data/models/3D"),
+    ];
     for root in roots {
-        if root.is_dir() {
-            visit_models(&root, &mut found);
+        if !root.is_dir() {
+            continue;
+        }
+        let key = root.canonicalize().unwrap_or(root);
+        if seen_roots.insert(key.clone()) {
+            visit_models(&key, &mut found);
         }
     }
     found.sort_by(|a, b| a.name.cmp(&b.name));

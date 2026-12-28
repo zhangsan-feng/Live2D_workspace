@@ -33,6 +33,7 @@ pub(super) fn viewport_settings(
     let c_cam_box = controller.clone();
     let c_pip = controller.clone();
     let c_preview = controller.clone();
+    let c_pet = controller.clone();
     let c_shading = controller;
 
     let shading_choices: [(&str, ShadingStyle3D); 4] = [
@@ -174,6 +175,18 @@ pub(super) fn viewport_settings(
                                 "渲染预览（渲染相机视角）：中键/滚轮可直接微调相机机位"
                             } else {
                                 "已返回 3D 编辑视口"
+                            });
+                        },
+                    ))
+                    .child(b3d_toggle(
+                        "桌宠输出",
+                        move || ui.pet_open.get(),
+                        move || {
+                            let opened = ui.toggle_pet(&c_pet);
+                            w3d.set_hint(if opened {
+                                "已开启通用桌宠输出（在「输」页可切换 3D 转 2D / 2D 输出源）"
+                            } else {
+                                "已关闭桌宠输出"
                             });
                         },
                     )),
