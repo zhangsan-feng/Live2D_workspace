@@ -199,10 +199,43 @@
 | **上身衣身与云肩** | `bodice` + `_2..12+`、`jacket_torso*`、`collar*` | **显式** `"role": "body_inner"` 或 `"jacket_torso"` | 16–24 | 按左右云肩、胸前主片、左右胸立体光影面、绣纹、左右腰弧襟、盘扣、高立领及金边分层；胸口/肩头各片交界预留重叠以承受呼吸膨胀 |
 | **胸饰与腰饰** | `brooch*` / `badge_*` / `waist_ribbon*` / `hip_pouch_*` / `strap_*` | `chest_accessory` / `waist_ribbon` / `hip_pouch` / `strap` | 16–28 | 硬质胸针/玉佩拆为刚性随胸件；腰带结与垂坠流苏/飘带分离，分别承担呼吸跟随与下摆甩动 |
 | **上臂、前臂与袖纱** | `arm_R/L*`、`arm_*_forearm*`、`arm_*_cuff*`、`arm_*_sleeve_drape*` | `arm_limb`（外垂流纱用 `cloth_sway` 或 `ribbon`） | 40–52 | 上臂拆肩头/三角肌高光/上中下段/**无缝圆弧肘球**；前臂与宽袖轻纱多层分离，袖纱底部可配 `drape` 权重网格或 `followBody` |
-| **可切换手势组** | `hand_R/L*` + `hand_{R,L}_{open,point,fist,peace}*` | `arm_limb` | 32–44 | 基础手势默认可见；`open/point/fist/peace` 4 套替换手势默认 `visible: false`（解析器自动识别前缀），每套拆手背/手指/腕饰 |
+| **可切换手势组** | `hand_R/L*` + `hand_{R,L}_{open,point,fist,peace,heart}*` | `arm_limb` | 32–48 | 基础手势默认可见；`open/point/fist/peace/heart` 5 套替换手势默认 `visible: false`（解析器自动识别前缀），每套拆手背/手指/腕饰 |
 | **多层裙摆与尾纱** | `skirt_pleated` + `_2..9+`、`skirt_lining` + `_2..12+` | `skirt_pleated` / `cloth_sway` | 21–33 | 前层叠褶裙分左中右 × 腰头/裙面/蕾丝下摆；后层流纱尾摆置于双腿后方并拆出多段渐变拖尾 |
 | **垂坠飘带与尾巴** | `ribbon_R/L` + `_2..6+`、可选 `tail_*` | `ribbon` / `cloth_sway` / **显式** `"tail"` | 14–26 | 长飘带沿垂向拆 5–6 段（衔接层 → 上/中/下段 → 尾尖），保证大弧度 S 鞭梢曲线不折角 |
 | **双腿与鞋靴** | `leg_R/L` + `_2..6`、`boot_R/L` + `_2..5` | `lower_body` | 22–28 | 拆大腿环/大腿上中下/膝盖柔影/小腿踝部及鞋靴护甲/绑带/鞋跟；`LowerBody` 保持下盘稳固、不随胸呼吸乱飘 |
+
+#### 手部拆件与 rig.json
+
+左右以角色自身为准。以下用右手举例，左手把 `R` 换成 `L`。每个图层使用独立 `id`，在 `parts` 中填写 `group: "body"`、`role: "arm_limb"`、`bounds` 和 `pivot`。坐标使用母版画布像素，向右、向下为正。腕部与前臂预留少量重叠，所有替换手势的腕部枢轴对齐基础手。
+
+| 拆件方式 | 图层命名 | 枢轴与绑定 |
+|---|---|---|
+| 整掌 | `hand_R` | `pivot` 放在腕关节。掌根随腕骨，指端按网格局部坐标张合、缩短。建议至少 10×10 网格。 |
+| 分组 | `hand_R` 腕部、`hand_R_2` 掌部、`hand_R_3` 拇指、`hand_R_4` 食中指、`hand_R_5` 无名小指 | 腕与掌共用腕骨。三个指组各用一根子骨，双指组取两指弯曲量平均值。共享腕枢轴时自动估算指根。 |
+| 独立指节 | `hand_R_thumb_proximal`、`hand_R_thumb_distal`。其余 `index`、`middle`、`ring`、`pinky` 各用 `proximal`、`mid`、`distal` | 拇指两节，其他指最多三节。每片的 `pivot` 定在该节近端关节。指根接腕骨，后续指节接上一节。 |
+| 掌面切换 | `hand_R_palm` 和 `hand_R_back`，可附加 `_thumb_proximal` 等后缀 | 两面使用同一腕枢轴。默认掌面可见，背面 `visible: false`。共用腕饰放在独立的 `hand_R` 层。 |
+| 替换手势 | `hand_R_open`、`hand_R_point`、`hand_R_fist`、`hand_R_peace`、`hand_R_heart` | 每组可追加 `_2` 等编号或掌面、指节后缀。替换层默认隐藏，切换时约 150 ms 交叉淡出。缺少目标组时回到基础手。 |
+
+独立指节也可用 `finger1` 至 `finger5` 代替英文指名，顺序为拇指、食指、中指、无名指、小指。对 `hand_R_*` 图层，`nameZh` 可标注大拇指、食指与中指、无名指与小指等。使用紧裁切时，仍须按母版坐标填写各指节枢轴。
+
+同一手的两种掌面与一个独立指节示例，省略贴图路径和绘制顺序。
+
+```json
+{
+  "parts": [
+    {"id":"hand_R_palm","group":"body","role":"arm_limb","pivot":[440,1180],"bounds":{"x":390,"y":1150,"w":100,"h":180},"visible":true},
+    {"id":"hand_R_back","group":"body","role":"arm_limb","pivot":[440,1180],"bounds":{"x":390,"y":1150,"w":100,"h":180},"visible":false},
+    {"id":"hand_R_index_proximal","nameZh":"右食指根节","group":"body","role":"arm_limb","pivot":[456,1250],"bounds":{"x":445,"y":1246,"w":22,"h":34}}
+  ]
+}
+```
+
+- `ParamHandRFinger1Curl` 至 `ParamHandRFinger5Curl` 从 0 伸直到 1 弯曲。`ParamHandRSpread` 从 -1 并拢到 1 张开。`ParamHandRFlip` 默认 0，绝对值 0.5 为侧手，1 为另一面。正负值决定透视倾斜方向。
+- `ParamHandRGesture` 取 0 至 5，对应基础、张开、指向、握拳、比耶、比心（`hand_*_heart`）。`ParamForearmSwayL/R`（`-1..1`）驱动抬臂状态下小臂绕肘左右挥动。程序化手仅在 `ParamHand3DEnabled` 达到 0.5 时启用，默认值为 0。
+- 换臂图层预留手腕时，用 `wrist` 填写腕关节位置，`wristDir` 填写指尖方向，例如 `[0,-1]`。已经画好手的换臂图层省略 `wrist`，独立手随换臂淡出。
+- 加载已有 `skeleton2d.json` 时自动补齐仍然刚性绑定在腕骨上的分指层。自定义蒙皮权重优先。没有共享骨架和旧版绑定时，导入标准手臂或手部图层会自动生成臂、腕及分指骨架。单层 `arm_R` 或 `arm_L` 使用远端网格模拟手指，建议提供至少 24 行网格。
+- OpenPose 每人可附加 `hand_left_keypoints_2d` 和 `hand_right_keypoints_2d`，各含 21 组 `[x,y,confidence]` 展平后的 63 个数。置信度低于 0.35 的点不参与计算。腕点为 0，五指从 1、5、9、13、17 起各占四点。肘角来自 BODY_25 的肩、肘、腕，腕角比较前臂与手部 0→9 的方向。缺少手部数组时沿用原有身体与面部映射。
+- VTube Studio 输入可通过 `map_vtube_hand` 或共享姿态提交接口映射。`HandLeftFinger_1_Curl` 至 `HandLeftFinger_5_Curl` 直接对应五指弯曲，`HandLeftOpen` 的 0 至 1 映射为张合 -1 至 1。`HandLeftAngleZ` 以 90° 对应腕部满量程，`HandLeftAngleX` 以 180° 对应翻掌满量程。右手使用 `HandRight` 前缀。
 
 ### 6.2 身体呼吸与摆动实现机制（三层联动）
 

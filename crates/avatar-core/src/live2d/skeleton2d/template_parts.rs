@@ -214,7 +214,7 @@ pub(super) fn union_bounds_matching<'a>(
 pub(super) fn build_arm_rig(
     b: &mut RigBuilder,
     manifest: &RigManifest,
-    spine: usize,
+    spine: Option<usize>,
     is_left: bool,
     shoulder_anchor: Option<Point>,
     bone_r: f32,
@@ -246,22 +246,38 @@ pub(super) fn build_arm_rig(
         r == PartRole::ArmLimb && side_match(s) && is_down_arm(p) && is_forearm_part(&p.id)
     });
     let hand_hit = find_part_pivot(manifest, |p, r, s| {
-        r == PartRole::ArmLimb && side_match(s) && is_hand_part(&p.id) && p.visible
+        r == PartRole::ArmLimb && side_match(s) && p.visible
+            && matches!(p.id.as_str(), "hand_R" | "hand_L" | "hand_R_wrist" | "hand_L_wrist")
     })
-    .or_else(|| {
-        find_part_pivot(manifest, |p, r, s| {
-            r == PartRole::ArmLimb && side_match(s) && is_hand_part(&p.id)
-        })
-    });
+    .or_else(|| find_part_pivot(manifest, |p, r, s| {
+        r == PartRole::ArmLimb && side_match(s) && p.visible && super::hand_fingers::wrist_part(p)
+    }))
+    .or_else(|| find_part_pivot(manifest, |p, r, s| {
+        r == PartRole::ArmLimb && side_match(s) && is_hand_part(&p.id) && super::hand_fingers::finger(p).is_none()
+    }));
 
-    if let (Some((_, elbow)), Some((hand_part, wrist))) = (forearm_hit, hand_hit) {
-        let hand_tip = [
+    if let Some((hand_part, wrist)) = hand_hit {
+        let elbow = forearm_hit.map_or_else(|| add(shoulder, mul(sub(wrist, shoulder), 0.5)), |(_, elbow)| elbow);
+        let mut hand_tip = [
             hand_part.bounds.x + hand_part.bounds.w * 0.5,
             (hand_part.bounds.y + hand_part.bounds.h * 0.92).max(wrist[1] + 24.0),
         ];
+        // A tightly cropped wrist strip ends before the knuckles. Use the
+        // longest base finger extent to estimate the hand's longitudinal axis.
+        for part in &manifest.parts {
+            if crate::live2d::motion::classify_hand_part(&part.id) == Some((is_left, 0))
+                && super::hand_fingers::finger(part).is_some()
+            {
+                let b = part.bounds;
+                let tip = [b.x + b.w * 0.5, b.y + b.h * 0.92];
+                if tip[1] > hand_tip[1] {
+                    hand_tip = tip;
+                }
+            }
+        }
         let upper = b.add_bone(
             &format!("{side_zh}上臂"),
-            Some(spine),
+            spine,
             shoulder,
             elbow,
             2.1,
@@ -336,12 +352,12 @@ pub(super) fn build_arm_rig(
             forearm,
             hand: Some(hand),
             sleeve_drape,
-            articulated: true,
+            articulated: forearm_hit.is_some(),
         });
     }
 
     // Unsplit arm+hand fallback (no separate `hand_*` layer): trace shoulder -> elbow -> wrist -> tip
-    // along the arm diagonal so the forearm bends cleanly and a 3D hand can attach at the wrist.
+    // along the arm diagonal so the forearm bends cleanly and the hand can flex at the wrist.
     let arm_pivot = find_part_pivot(manifest, |p, r, s| {
         r == PartRole::ArmLimb && side_match(s) && is_down_arm(p)
     })
@@ -365,7 +381,7 @@ pub(super) fn build_arm_rig(
 
     let upper = b.add_bone(
         &format!("{side_zh}臂1"),
-        Some(spine),
+        spine,
         unsplit_shoulder,
         elbow,
         1.9,

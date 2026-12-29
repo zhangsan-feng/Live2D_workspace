@@ -1,3 +1,4 @@
+mod hand;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -6,12 +7,14 @@ pub struct OpenPoseFrame {
     pub people: Vec<Person>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct Person {
     #[serde(default)]
     pose_keypoints_2d: Vec<f32>,
     #[serde(default)]
     face_keypoints_2d: Vec<f32>,
+    hand_left_keypoints_2d: Option<Vec<f32>>,
+    hand_right_keypoints_2d: Option<Vec<f32>>,
 }
 
 fn point(data: &[f32], i: usize) -> Option<[f32; 2]> {
@@ -55,6 +58,14 @@ impl OpenPoseFrame {
         };
         let body = &person.pose_keypoints_2d;
         let face = &person.face_keypoints_2d;
+        for (left, points) in [
+            (true, &person.hand_left_keypoints_2d),
+            (false, &person.hand_right_keypoints_2d),
+        ] {
+            if let Some(points) = points {
+                hand::map_hand(&mut out, body, points, left);
+            }
+        }
         if let (Some(neck), Some(hip)) = (point(body, 1), point(body, 8)) {
             let tilt = (neck[0] - hip[0]).atan2(hip[1] - neck[1]).to_degrees();
             out.insert("ParamBodyAngleZ".into(), tilt.clamp(-12.0, 12.0));
@@ -119,6 +130,7 @@ mod tests {
             people: vec![Person {
                 pose_keypoints_2d: vec![],
                 face_keypoints_2d: face,
+                ..Default::default()
             }],
         };
         let p = frame.parameters();
@@ -142,6 +154,7 @@ mod tests {
             people: vec![Person {
                 pose_keypoints_2d: body,
                 face_keypoints_2d: vec![],
+                ..Default::default()
             }],
         };
         let params = frame.parameters();

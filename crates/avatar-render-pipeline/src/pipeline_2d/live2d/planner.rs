@@ -361,7 +361,8 @@ fn get_or_add_part_mask(
     let mask_item = item_by_part
         .get(part_idx)
         .and_then(|o| *o)
-        .map(|di| &frame.draw_items[di])?;
+        .map(|di| &frame.draw_items[di])
+        .or_else(|| frame.mask_sources.iter().find(|item| item.part_index == part_idx))?;
     let layer_index = mask_layers.len() as u32;
     let off = draw_pool.push(DrawUniform {
         offset_and_clip: [0.0; 4],

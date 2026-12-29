@@ -33,6 +33,16 @@ impl AppController {
             .unwrap_or_else(|_| rig.source_path.clone());
         let model_name = rig.manifest.display_name.clone();
         let (bones, skeleton) = super::bones2d::load(&source_path, &rig.manifest.parts);
+        let skeleton = if skeleton.bones.is_empty()
+            && bones.is_empty()
+            && rig.manifest.parts.iter().any(|p| {
+                matches!(p.id.as_str(), "arm_L" | "arm_R")
+                    || avatar_core::live2d::motion::classify_hand_part(&p.id).is_some()
+            }) {
+            avatar_core::live2d::skeleton2d::generate_arm_skeleton(&rig.manifest)
+        } else {
+            skeleton
+        };
         let skeleton_pose =
             std::sync::Arc::new(avatar_animation::skeleton2d::evaluate_ik(&skeleton));
 

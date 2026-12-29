@@ -52,11 +52,14 @@ fn qingxiao_048_portrait_moves_face_and_lowers_eyelids() {
         let mut data = slot.lock().unwrap();
         data.revision = 1;
         data.runtime_meta = Some(avatar_render_pipeline::Live2DRigRuntimeMeta {
+            strand_geometry: Some(std::sync::Arc::new(rig.clone())),
             physics: rig.physics.clone(),
             physics_fps: rig.physics_fps,
             hair_physics: rig.render.hair_physics,
             head_range: rig.head_range,
+            rebound_profile: rig.render.rebound_profile,
             yaw_limit: rig.yaw_limit,
+            face_turn: rig.face_turn.clone(),
             motions: rig.motions.clone(),
         });
     }
@@ -65,6 +68,7 @@ fn qingxiao_048_portrait_moves_face_and_lowers_eyelids() {
     scene.live2d.tracking_mode = Live2DTrackingMode::Demo;
     scene.live2d.active_motion_index = player.active_index();
     scene.live2d.physics.breath_enabled = false;
+    let responsive = rig.render.rebound_profile == avatar_core::live2d::manifest::ReboundProfile::Responsive;
     let mut deform = Live2DDeformState::new(rig);
     let mut frame = Live2DFrameOutput::default();
     let mut centers = Vec::new();
@@ -108,8 +112,14 @@ fn qingxiao_048_portrait_moves_face_and_lowers_eyelids() {
         panic!()
     };
     assert!(left[0] < rest[0] && rest[0] < right[0]);
-    assert!(left[0] < back[0] && back[0] < settle[0] && settle[0] < rest[0]);
-    assert!(rest[0] < swing[0] && swing[0] < right[0]);
+    if responsive {
+        for point in [back, swing, settle] {
+            assert!((point[0] - rest[0]).abs() <= 0.1);
+        }
+    } else {
+        assert!(left[0] < back[0] && back[0] < settle[0] && settle[0] < rest[0]);
+        assert!(rest[0] < swing[0] && swing[0] < right[0]);
+    }
     assert!(down[1] > dip[1] && dip[1] > rest[1] && rest[1] > up[1]);
     assert!((end[0] - rest[0]).hypot(end[1] - rest[1]) < 0.1);
 }

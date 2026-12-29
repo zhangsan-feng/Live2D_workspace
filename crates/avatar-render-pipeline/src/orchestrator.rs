@@ -6,11 +6,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use avatar_asset::live2d::{LoadedLive2DRig, load_live2d_rig_from_path};
+use avatar_asset::live2d::load_live2d_rig_from_path;
 use avatar_core::{
     Live2DDeformState, Live2DFrameOutput, Live2DInputOwner, Live2DParams, Live2DSceneState,
     Live2DTrackingMode, ObsBackdropMode, RenderDimension, SceneState,
-    live2d::{HeadRangeConfig, MotionClip, PhysicsChainSpec, manifest::HairPhysicsTuning},
+
 };
 use avatar_render_engine::{
     ACTIVE_FRAME_INTERVAL, EngineContext, FrameSurface, StageRenderer, wgpu,
@@ -30,45 +30,8 @@ use crate::{
 /// Thread-safe handle shared between the GUI thread and NSH's dedicated GPU render thread.
 pub type SharedSceneHandle = Arc<Mutex<SceneState>>;
 
-/// Lightweight animation/physics metadata extracted from a loaded rig (no pixel buffers).
-#[derive(Debug, Clone)]
-pub struct Live2DRigRuntimeMeta {
-    pub physics: Option<Vec<PhysicsChainSpec>>,
-    pub physics_fps: Option<f32>,
-    pub hair_physics: HairPhysicsTuning,
-    pub head_range: Option<HeadRangeConfig>,
-    pub yaw_limit: f32,
-    pub motions: Vec<MotionClip>,
-}
-
-impl Live2DRigRuntimeMeta {
-    pub fn from_rig(rig: &LoadedLive2DRig) -> Self {
-        Self {
-            physics: rig.manifest.physics.clone(),
-            physics_fps: rig.manifest.physics_fps,
-            hair_physics: rig.manifest.render.hair_physics,
-            head_range: rig.manifest.head_range,
-            yaw_limit: rig.manifest.yaw_limit,
-            motions: rig.manifest.motions.clone(),
-        }
-    }
-}
-
-/// Hot-swappable CPU Live2D rig slot shared between GUI asset loading and the GPU render thread.
-///
-/// `pending_rig` is consumed (`take()`) on GPU upload so uncompressed RGBA8 pixel buffers
-/// (hundreds of MB on 300+ layer characters) are immediately freed from CPU RAM.
-#[derive(Default)]
-pub struct Live2DRigSlot {
-    pub revision: u64,
-    /// Latest revision whose GPU resources have been installed.
-    pub uploaded_revision: u64,
-    pub runtime_meta: Option<Live2DRigRuntimeMeta>,
-    pub source_path: Option<PathBuf>,
-    pub pending_rig: Option<LoadedLive2DRig>,
-}
-
-pub type SharedLive2DRigHandle = Arc<Mutex<Live2DRigSlot>>;
+mod live2d_slot;
+pub use live2d_slot::{Live2DRigRuntimeMeta, Live2DRigSlot, SharedLive2DRigHandle};
 
 /// Optional per-frame simulation callback injected by `avatar-pipeline` (e.g., `PhysicsWorld`).
 pub type SimulationStepper = Box<dyn FnMut(f32, &mut SceneState) + Send>;
@@ -485,6 +448,8 @@ impl StageRenderer for AvatarRenderPipeline {
                         || !Arc::ptr_eq(&skeleton_pose, &self.last_skeleton_pose)
                         || params_changed
                         || (!manual_static && deformer.has_time_animated_geometry())
+                        || (!passive_preview && deformer.hand_transition_active())
+                        || (!passive_preview && manual_static && deformer.eye_inertia_active())
                         || self.last_eval_layer_rev != layer_rev
                         || self.last_eval_head9axis != head9axis
                         || self.last_eval_rig_rev != self.live2d_loaded_rev;
@@ -528,7 +493,7 @@ impl StageRenderer for AvatarRenderPipeline {
                             FrameActivity {
                                 pointer,
                                 continuous,
-                                transitioning,
+                                transitioning: transitioning || deformer.hand_transition_active(),
                                 meaningful_motion: significant_motion,
                                 idle_effects: gentle_idle
                                     || deformer.has_time_animated_geometry()

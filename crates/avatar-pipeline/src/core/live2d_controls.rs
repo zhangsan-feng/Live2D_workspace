@@ -203,7 +203,7 @@ impl AppController {
     pub fn set_live2d_hand_gesture(&self, is_left: bool, gesture: usize) {
         if let Ok(mut guard) = self.scene.lock() {
             let before = ParameterState::capture(&guard.live2d);
-            let g = gesture.min(4);
+            let g = gesture.min(5);
             if is_left {
                 guard.live2d.hand_gesture_l = Some(g);
             } else {

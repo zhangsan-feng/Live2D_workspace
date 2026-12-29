@@ -221,6 +221,7 @@ pub fn default_physics_chains() -> Vec<PhysicsChainSpec> {
 
     vec![
         PhysicsChainSpec {
+        strand: None,
             id: "hair_front".to_owned(),
             nodes: vec![node(0.8, 0.95, 6.4, 52.0, 1.0)],
             angle: hair_front_angle,
@@ -235,6 +236,7 @@ pub fn default_physics_chains() -> Vec<PhysicsChainSpec> {
             outputs: vec![out("ParamHairFront", 0, None)],
         },
         PhysicsChainSpec {
+        strand: None,
             id: "hair_side".to_owned(),
             nodes: vec![node(0.95, 1.0, 5.5, 46.0, 0.85), node(1.25, 1.15, 4.4, 36.0, 1.15)],
             angle: hair_side_angle,
@@ -249,6 +251,7 @@ pub fn default_physics_chains() -> Vec<PhysicsChainSpec> {
             outputs: vec![out("ParamHairSide1", 0, None), out("ParamHairSide2", 1, None)],
         },
         PhysicsChainSpec {
+        strand: None,
             id: "hair_back".to_owned(),
             nodes: vec![node(1.15, 0.92, 5.0, 38.0, 0.85), node(1.45, 1.1, 4.0, 30.0, 1.15)],
             angle: hair_back_angle,
@@ -263,6 +266,7 @@ pub fn default_physics_chains() -> Vec<PhysicsChainSpec> {
             outputs: vec![out("ParamHairBack1", 0, None), out("ParamHairBack2", 1, None)],
         },
         PhysicsChainSpec {
+        strand: None,
             id: "ahoge".to_owned(),
             nodes: vec![node(0.65, 1.45, 3.6, 68.0, 1.15)],
             angle: ahoge_angle,
@@ -286,6 +290,7 @@ pub fn default_physics_chains() -> Vec<PhysicsChainSpec> {
             outputs: vec![out("ParamAhoge", 0, None)],
         },
         PhysicsChainSpec {
+        strand: None,
             id: "cat_ear".to_owned(),
             nodes: vec![node(0.6, 1.25, 5.4, 88.0, 1.0)],
             angle: vec![a("ParamBreath", 0.14), sig(PhysicsSignal::GravityY, 0.16)],
@@ -306,6 +311,7 @@ pub fn default_physics_chains() -> Vec<PhysicsChainSpec> {
             outputs: vec![out("ParamCatEarBounce", 0, None)],
         },
         PhysicsChainSpec {
+        strand: None,
             id: "eye_jelly_x".to_owned(),
             nodes: vec![node(0.55, 1.35, 4.2, 95.0, 1.0)],
             angle: Vec::new(),
@@ -326,6 +332,7 @@ pub fn default_physics_chains() -> Vec<PhysicsChainSpec> {
             outputs: vec![out("ParamEyeJellyX", 0, None)],
         },
         PhysicsChainSpec {
+        strand: None,
             id: "eye_jelly_y".to_owned(),
             nodes: vec![node(0.55, 1.45, 4.0, 98.0, 1.0)],
             angle: Vec::new(),
@@ -348,6 +355,7 @@ pub fn default_physics_chains() -> Vec<PhysicsChainSpec> {
             outputs: vec![out("ParamEyeJellyY", 0, None)],
         },
         PhysicsChainSpec {
+        strand: None,
             id: "lash_wiggle".to_owned(),
             nodes: vec![node(0.45, 1.5, 5.8, 120.0, 1.0)],
             angle: Vec::new(),
@@ -366,6 +374,7 @@ pub fn default_physics_chains() -> Vec<PhysicsChainSpec> {
             outputs: vec![out("ParamLashWiggle", 0, None)],
         },
         PhysicsChainSpec {
+        strand: None,
             id: "skirt".to_owned(),
             nodes: vec![node(1.45, 0.95, 4.3, 32.0, 1.05), node(1.85, 1.15, 3.4, 24.0, 1.2)],
             angle: skirt_angle,
@@ -380,6 +389,7 @@ pub fn default_physics_chains() -> Vec<PhysicsChainSpec> {
             outputs: vec![out("ParamSkirtSway", 0, None), out("ParamSkirtSway2", 1, None)],
         },
         PhysicsChainSpec {
+        strand: None,
             id: "ribbon".to_owned(),
             nodes: vec![node(1.1, 1.15, 3.8, 34.0, 0.85), node(1.4, 1.35, 3.1, 26.0, 1.2)],
             angle: ribbon_angle,
@@ -394,6 +404,7 @@ pub fn default_physics_chains() -> Vec<PhysicsChainSpec> {
             outputs: vec![out("ParamRibbonSway", 1, None)],
         },
         PhysicsChainSpec {
+        strand: None,
             id: "tail".to_owned(),
             nodes: vec![
                 node(1.05, 0.9, 3.4, 28.0, 0.85),
@@ -422,6 +433,7 @@ pub fn default_physics_chains() -> Vec<PhysicsChainSpec> {
             outputs: vec![out("ParamTailSway", 2, Some(1.2))],
         },
         PhysicsChainSpec {
+        strand: None,
             id: "head_pendant".to_owned(),
             nodes: vec![node(0.85, 1.0, 4.6, 52.0, 0.9)],
             angle: vec![sig(PhysicsSignal::GravityX, 0.72)],

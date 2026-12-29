@@ -63,13 +63,14 @@ fn project_arm(
     hand: usize,
     left: bool,
 ) {
-    let (arm, elbow) = if left {
-        ("ParamArmL", "ParamElbowL")
+    let (arm, elbow, sway_id) = if left {
+        ("ParamArmL", "ParamElbowL", "ParamForearmSwayL")
     } else {
-        ("ParamArmR", "ParamElbowR")
+        ("ParamArmR", "ParamElbowR", "ParamForearmSwayR")
     };
     let a = params.get(arm).clamp(-1.0, 1.0);
     let e = params.get(elbow).clamp(-1.0, 1.0);
+    let sway = params.get(sway_id).clamp(-1.0, 1.0);
     // Negative shoulder input retains the small authored inward planar swing;
     // positive input lifts in front of the body instead of circling sideways.
     let lift = a.max(0.0);
@@ -105,7 +106,9 @@ fn project_arm(
     // 1. Upper arm: genuine forward tilt (`<= 48 deg` -> `cos >= 0.67`, NEVER crosses 90 deg)
     //    with only a gentle natural rib clearance (`<= 24 deg`, NOT a 62 deg sideways wing!).
     let outward_sign = -side;
-    let upper_abduct = outward_sign * (lift * 18.0 + lift_s * 6.0).to_radians();
+    let sway_gate = smooth(lift.max(flex) / 0.30) * (1.0 - smooth(heart));
+    let upper_abduct = outward_sign * (lift * 18.0 + lift_s * 6.0).to_radians()
+        + outward_sign * (sway * 3.5 * sway_gate).to_radians();
     let upper_pitch = (lift * 38.0 + lift_s * 10.0).to_radians();
     let upper_dir_2d = rotate(mul(base_upper, 1.0 / upper_len), upper_abduct);
     let upper_xy = upper_len * upper_pitch.cos();
@@ -146,12 +149,20 @@ fn project_arm(
     let fwd_y =
         rest_lower_u[1].signum().max(0.0) * c_el + (1.0 - active_t) * (rest_lower_u[1] - c_el);
     let fwd_z = s_el * 0.92;
-    let d_len = (lat_x * lat_x + fwd_y * fwd_y + fwd_z * fwd_z)
+    // Ergonomic raised forearm sway: pivot the lifted forearm laterally around the elbow
+    // so forearm and hand wave together instead of snapping only the wrist joint.
+    let sway_rad = (sway * 20.0 * sway_gate).to_radians();
+    let [sway_x, sway_y] = if sway_rad.abs() > 1e-5 {
+        rotate([lat_x, fwd_y], sway_rad)
+    } else {
+        [lat_x, fwd_y]
+    };
+    let d_len = (sway_x * sway_x + sway_y * sway_y + fwd_z * fwd_z)
         .sqrt()
         .max(1e-4);
     let lower_3 = [
-        lower_len * lat_x / d_len,
-        lower_len * fwd_y / d_len,
+        lower_len * sway_x / d_len,
+        lower_len * sway_y / d_len,
         lower_len * fwd_z / d_len,
     ];
     let wrist_3 = [
@@ -175,20 +186,25 @@ fn project_arm(
         let other = if left { "ParamArmR" } else { "ParamArmL" };
         if let Some(peer) = rig.bones.iter().position(|b| driver_is(b, other)) {
             let center = mul(add(shoulder, pose[peer].head), 0.5);
-            let target = add(center, [side * hand_len * 0.48, upper_len * 0.55]);
-            let pole = add(shoulder, [side * upper_len * 0.31, upper_len * 0.92]);
+            let target = add(center, [side * hand_len * 0.36, upper_len * 0.52]);
+            let pole = add(shoulder, [side * upper_len * 0.36, upper_len * 0.90]);
             let hs = smooth(heart);
+            // Swing the forearm in a polar arc around the elbow rather than linearly
+            // interpolating opposite vectors (which collapsed forearm & hand length at heart=0.5).
+            let start_vec = sub(wrist_pt, elbow_pt);
+            let end_vec = sub(target, pole);
+            let start_len = length(start_vec).max(1.0);
+            let end_len = length(end_vec).max(1.0);
+            let swing = angle_between(start_vec, end_vec);
+            let arc_sin = (heart * std::f32::consts::PI).sin();
+            let arc_len = (start_len + (end_len - start_len) * hs) * (1.0 - 0.12 * arc_sin);
+            let cur_dir = rotate(mul(start_vec, 1.0 / start_len), swing * hs);
             elbow_pt = add(elbow_pt, mul(sub(pole, elbow_pt), hs));
-            // 3D forward arc: mid-lift (`heart ≈ 0.5`) bulges smoothly toward the camera (`+Z`)
-            // with slight perspective lift instead of swinging wide in the 2D XY plane.
-            let arc_z = (heart * std::f32::consts::PI).sin() * lower_len * 0.52;
-            let raw_wrist = add(wrist_pt, mul(sub(target, wrist_pt), hs));
+            wrist_pt = add(elbow_pt, mul(cur_dir, arc_len));
+            // Smooth forward +Z arc for natural near-camera perspective without crushing length.
+            let arc_z = arc_sin * lower_len * 0.36;
             let chest_z = upper_len * 0.72 * hs + arc_z;
             wrist_z = wrist_z + (chest_z - wrist_z) * hs;
-            let mid_scale = 1.0 + (arc_z / camera) * 0.22;
-            let mid_offset = mul(sub(raw_wrist, elbow_pt), mid_scale);
-            wrist_pt = add(elbow_pt, mid_offset);
-            // At `heart = 1.0`, `arc_z == 0` -> `wrist_pt == target` exactly.
             let heart_persp = persp(wrist_z);
             lower_taper = lower_taper
                 .max(((heart_persp / elbow_persp - 1.0) * 1.40).clamp(0.0, 0.22) * hs);
@@ -236,9 +252,14 @@ fn project_arm(
     if heart > 0.0 {
         let hs = smooth(heart);
         let h_palm = rotate(lower_dir, hand_angle);
-        let turn = angle_between(h_palm, [-side * 0.13, -1.]);
-        let heart_offset = mul(rotate(h_palm, turn), hand_len * hand_across);
-        hand_offset = add(mul(hand_offset, 1.0 - hs), mul(heart_offset, hs));
+        // Rotate the palm in polar space (never vector-lerp down to up!) so the hand
+        // preserves full organic length throughout the lift and converges cleanly at center.
+        let target_v = [-side * 0.44, -1.];
+        let target_dir = mul(target_v, 1.0 / length(target_v));
+        let turn = angle_between(h_palm, target_dir);
+        let start_len = length(hand_offset).max(1.0);
+        let cur_len = start_len + (hand_len * hand_across - start_len) * hs;
+        hand_offset = mul(rotate(h_palm, turn * hs), cur_len);
     }
     let hand_tip = add(wrist_pt, hand_offset);
     pose[hand] = projected_bone(

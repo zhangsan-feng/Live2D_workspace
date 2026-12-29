@@ -197,6 +197,10 @@ impl AppController {
     ) -> Result<(), String> {
         let mut validated = BTreeMap::new();
         for (id, value) in params {
+            let (id, value) = match avatar_core::live2d::map_vtube_hand(&id, value) {
+                Some((canonical, value)) => (canonical.to_owned(), value),
+                None => (id, value),
+            };
             let def = avatar_core::live2d::param_def(&id)
                 .ok_or_else(|| format!("Unknown parameter: {id}"))?;
             if !value.is_finite() || def.read_only_physics {
@@ -335,6 +339,23 @@ mod tests {
         assert!(!c.scene.lock().unwrap().live2d.pointer_active);
         c.set_pointer_2d(-0.2, 0.1);
         assert_eq!(c.scene.lock().unwrap().live2d.pointer_norm, [-0.2, 0.1]);
+    }
+
+    #[test]
+    fn hand_tracking_aliases_enter_the_shared_pose_as_canonical_channels() {
+        let c = AppController::new();
+        c.set_live2d_tracking_mode(Live2DTrackingMode::Pose);
+        c.submit_pose([
+            ("HandLeftFinger_2_Curl".into(), 0.7),
+            ("HandRightOpen".into(), 0.25),
+            ("HandRightAngleZ".into(), -45.0),
+        ].into()).unwrap();
+        let scene = c.scene.lock().unwrap();
+        let pose = scene.live2d.input.pose().unwrap();
+        assert_eq!(pose["ParamHandLFinger2Curl"], 0.7);
+        assert_eq!(pose["ParamHandRSpread"], -0.5);
+        assert_eq!(pose["ParamWristR"], -0.5);
+        assert_eq!(pose.len(), 3);
     }
 
     #[test]

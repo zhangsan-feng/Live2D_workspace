@@ -55,30 +55,27 @@ pub fn transform_pose(
         {
             value = -value;
         }
-        let target = if cfg.mirror && matches!(id.as_str(), "ParamArmL" | "ParamArmR") {
-            if id == "ParamArmL" {
-                "ParamArmR".into()
-            } else {
-                "ParamArmL".into()
+        let mut target = id.clone();
+        if cfg.mirror {
+            for prefix in [
+                "ParamEye",
+                "ParamBrow",
+                "ParamArm",
+                "ParamElbow",
+                "ParamWrist",
+                "ParamHand",
+            ] {
+                if let Some(suffix) = id.strip_prefix(prefix) {
+                    let side = match suffix.as_bytes().first() {
+                        Some(b'L') => "R",
+                        Some(b'R') => "L",
+                        _ => break,
+                    };
+                    target.replace_range(prefix.len()..prefix.len() + 1, side);
+                    break;
+                }
             }
-        } else if cfg.mirror
-            && (id.starts_with("ParamEyeL")
-                || id.starts_with("ParamEyeR")
-                || id.starts_with("ParamBrowL")
-                || id.starts_with("ParamBrowR"))
-        {
-            let prefix = if id.starts_with("ParamEye") { 8 } else { 9 };
-            let mut target = id.clone();
-            let side = if &id[prefix..prefix + 1] == "L" {
-                "R"
-            } else {
-                "L"
-            };
-            target.replace_range(prefix..prefix + 1, side);
-            target
-        } else {
-            id.clone()
-        };
+        }
         out.insert(target, value.clamp(def.min, def.max));
     }
     // Downward gaze can narrow both eyelids without representing an intentional blink.

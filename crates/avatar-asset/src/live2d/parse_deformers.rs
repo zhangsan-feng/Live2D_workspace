@@ -254,6 +254,7 @@ pub fn parse_deformers(
                     }
                     by_id.insert(id.to_owned(), deformers.len());
                     deformers.push(Head9AxisDeformer {
+            turn: super::head_turn::part(raw),
                         id: id.to_owned(),
                         parent,
                         parts,
@@ -345,6 +346,7 @@ pub fn parse_deformers(
 
         by_id.insert(id.to_owned(), deformers.len());
         deformers.push(Head9AxisDeformer {
+            turn: super::head_turn::part(raw),
             id: id.to_owned(),
             parent,
             parts,

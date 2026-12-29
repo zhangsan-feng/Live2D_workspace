@@ -88,6 +88,7 @@ pub(super) fn load(
         skeleton = bundled;
     }
     bindings.retain(|id, b| b.valid() && parts.iter().any(|p| p.id == *id));
+    avatar_core::live2d::skeleton2d::bind_hand_fingers(&mut skeleton, parts);
     (bindings, skeleton)
 }
 
@@ -363,6 +364,7 @@ mod tests {
             drape: None,
             follow_body: 0.0,
             hair_mode: None,
+            turn: Default::default(),
             swing: None,
             arm_pose: None,
             wrist_anchor: None,

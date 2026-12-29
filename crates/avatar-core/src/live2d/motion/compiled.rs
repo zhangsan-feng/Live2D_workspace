@@ -201,6 +201,9 @@ impl CompiledClip {
                 .collect(),
         )
     }
+    pub(super) fn controls(&self, id: &str) -> bool {
+        self.0.iter().any(|channel| channel.id == id)
+    }
     pub(super) fn sample(&mut self, time: f32, params: &mut Live2DParams) {
         for channel in &mut self.0 {
             let value = channel.sample(time);

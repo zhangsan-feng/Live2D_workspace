@@ -22,6 +22,7 @@ struct ActiveChain {
 /// Complete Live2D 2.5D secondary motion engine (ported from `Live2DPhysicsEngine`).
 pub struct Live2DPhysicsEngine {
     chains: Vec<ActiveChain>,
+    strands: super::strand2d::Strands,
     step_dt: f32,
     accum: f32,
     elapsed: f32,
@@ -34,13 +35,7 @@ pub struct Live2DPhysicsEngine {
     bust_vx: f32,
     bust_y: f32,
     bust_vy: f32,
-    // Auto-blink state machine
-    blink_timer: f32,
-    blink_interval: f32,
-    blink_phase: f32,
-    blink_active: bool,
-    blink_double: bool,
-    rng_state: u32,
+    blink: super::blink::Blink,
 }
 
 impl Default for Live2DPhysicsEngine {
@@ -53,6 +48,7 @@ impl Live2DPhysicsEngine {
     pub fn new() -> Self {
         let mut engine = Self {
             chains: Vec::new(),
+            strands: Default::default(),
             step_dt: 1.0 / 60.0,
             accum: 0.0,
             elapsed: 0.0,
@@ -64,12 +60,7 @@ impl Live2DPhysicsEngine {
             bust_vx: 0.0,
             bust_y: 0.0,
             bust_vy: 0.0,
-            blink_timer: 0.0,
-            blink_interval: 2.8,
-            blink_phase: 0.0,
-            blink_active: false,
-            blink_double: false,
-            rng_state: 0x9E37_79B9,
+            blink: Default::default(),
         };
         engine.set_chains(None, None);
         engine
@@ -80,8 +71,10 @@ impl Live2DPhysicsEngine {
             Some(c) if !c.is_empty() => c.to_vec(),
             _ => default_physics_chains(),
         };
+        self.strands.set(&specs);
         self.chains = specs
             .into_iter()
+            .filter(|spec| spec.strand.is_none())
             .map(|spec| {
                 let chain = MultiPendulumChain::new(spec.nodes.clone());
                 ActiveChain { spec, chain }
@@ -92,6 +85,15 @@ impl Live2DPhysicsEngine {
         self.reset();
     }
 
+    pub fn set_strand_geometry(&mut self, rig: Option<std::sync::Arc<avatar_core::live2d::RigManifest>>) {
+        self.strands.configure(rig);
+        self.strands.set_turn(true);
+    }
+
+    pub fn set_head_turn(&mut self, enabled: bool) {
+        self.strands.set_turn(enabled);
+    }
+
     pub fn set_hair_tuning(&mut self, tuning: HairPhysicsTuning) {
         self.hair_tuning = tuning;
     }
@@ -100,7 +102,16 @@ impl Live2DPhysicsEngine {
         self.head_range = range.unwrap_or_default();
     }
 
+    /// A clip wrap is a pose discontinuity, but the blink clock is continuous.
+    pub fn on_motion_loop(&mut self) {
+        let mut blink = std::mem::take(&mut self.blink);
+        self.reset();
+        blink.clear_turn_history();
+        self.blink = blink;
+    }
+
     pub fn reset(&mut self) {
+        self.strands.reset();
         for c in &mut self.chains {
             c.chain.reset();
         }
@@ -111,20 +122,7 @@ impl Live2DPhysicsEngine {
         self.bust_vx = 0.0;
         self.bust_y = 0.0;
         self.bust_vy = 0.0;
-        self.blink_timer = 0.0;
-        self.blink_phase = 0.0;
-        self.blink_active = false;
-        self.blink_double = false;
-    }
-
-    fn next_rand(&mut self) -> f32 {
-        // xorshift32 for deterministic, dependency-free blink intervals
-        let mut x = self.rng_state;
-        x ^= x << 13;
-        x ^= x >> 17;
-        x ^= x << 5;
-        self.rng_state = x;
-        (x as f32) / (u32::MAX as f32)
+        self.blink = Default::default();
     }
 
     /// Advances breathing, auto-blink, pendulum chains, and bust spring, writing results into `params`.
@@ -133,7 +131,7 @@ impl Live2DPhysicsEngine {
         raw_dt: f32,
         params: &mut Live2DParams,
         config: &Live2DPhysicsConfig,
-        allow_auto_blink: bool,
+        allow_auto_blink: [bool; 2],
     ) {
         let dt = raw_dt.clamp(0.0, 0.1);
         self.elapsed += dt;
@@ -155,20 +153,19 @@ impl Live2DPhysicsEngine {
             }
         }
 
-        // 3. Natural auto-blink (only modulates eyes that are currently open)
-        if config.auto_blink && allow_auto_blink {
-            let blink_mult = self.step_auto_blink(dt, config.blink_interval);
-            if blink_mult < 0.999 {
-                let l = params.get("ParamEyeLOpen") * blink_mult;
-                let r = params.get("ParamEyeROpen") * blink_mult;
-                params.set("ParamEyeLOpen", l);
-                params.set("ParamEyeROpen", r);
+        let factors = self.blink.advance(
+            dt,
+            config.blink_interval,
+            [params.get("ParamAngleX"), params.get("ParamAngleY")],
+            config.auto_blink && allow_auto_blink.iter().any(|&allowed| allowed),
+        );
+        for (i, id) in ["ParamEyeLOpen", "ParamEyeROpen"].iter().enumerate() {
+            if allow_auto_blink[i] && factors[i] < 1. {
+                params.set(id, params.get(id) * factors[i]);
             }
-        } else {
-            self.blink_active = false;
-            self.blink_phase = 0.0;
         }
 
+        self.strands.update(raw_dt,params,config.enabled);
         if !config.enabled {
             for ch in &self.chains {
                 for out in &ch.spec.outputs {
@@ -349,48 +346,6 @@ impl Live2DPhysicsEngine {
         self.bust_vy = (self.bust_vy + ay * dt) * (-cy * dt).exp();
         self.bust_x = (self.bust_x + self.bust_vx * dt).clamp(-1.3, 1.3);
         self.bust_y = (self.bust_y + self.bust_vy * dt).clamp(-1.3, 1.3);
-    }
-
-    fn step_auto_blink(&mut self, dt: f32, base_interval: f32) -> f32 {
-        if !self.blink_active {
-            self.blink_timer += dt;
-            if self.blink_timer >= self.blink_interval {
-                self.blink_timer = 0.0;
-                self.blink_active = true;
-                self.blink_phase = 0.0;
-                self.blink_double = self.next_rand() < 0.16;
-                let base = base_interval.clamp(1.2, 8.0);
-                self.blink_interval = base * (0.65 + self.next_rand() * 0.75);
-            }
-            return 1.0;
-        }
-        // Smooth asymmetric blink (~0.19s: close 0.075s, hold 0.025s, open 0.09s)
-        self.blink_phase += dt;
-        let close_t = 0.075f32;
-        let hold_t = 0.025f32;
-        let open_t = 0.090f32;
-        let total = close_t + hold_t + open_t;
-
-        if self.blink_phase >= total {
-            if self.blink_double {
-                self.blink_double = false;
-                self.blink_phase = 0.0;
-            } else {
-                self.blink_active = false;
-                self.blink_phase = 0.0;
-            }
-            return 1.0;
-        }
-
-        if self.blink_phase < close_t {
-            let u = self.blink_phase / close_t;
-            (u * std::f32::consts::FRAC_PI_2).cos().max(0.0)
-        } else if self.blink_phase < close_t + hold_t {
-            0.0
-        } else {
-            let u = (self.blink_phase - close_t - hold_t) / open_t;
-            (u * std::f32::consts::FRAC_PI_2).sin().clamp(0.0, 1.0)
-        }
     }
 
     fn snapshot_prev(&mut self, params: &Live2DParams) {

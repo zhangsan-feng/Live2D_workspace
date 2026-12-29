@@ -4,8 +4,12 @@ pub mod anchors;
 pub mod arm_pose;
 mod attachments;
 mod bone_skin;
+mod build;
 mod eye_gaze;
+mod eye_lids;
+mod hand2d;
 pub mod kinematics;
+mod layers;
 pub mod part_deform;
 mod part_deform_head;
 mod shared_skin;
@@ -65,8 +69,7 @@ pub struct Live2DDrawItem {
     pub is_face_base: bool,
     pub is_fringe_last: bool,
     pub is_main_fringe: bool,
-    /// When `Some(0)` (Right) or `Some(1)` (Left), attaches a 16-bone 3D cel-shaded hand
-    /// at this draw-order slot.
+    /// Hand side for wrist handoff and optional 3D rendering (`0` right, `1` left).
     pub hand3d_side: Option<u8>,
     /// `true` for split 2D `hand_*` strips (hidden and replaced by the 3D hand);
     /// `false` for wrist-clipped unsplit `arm_*` layers (drawn first, then 3D hand right after).
@@ -82,6 +85,7 @@ pub struct Live2DFrameOutput {
     pub canvas_height: f32,
     pub vertices: Vec<Live2DVertex>,
     pub draw_items: Vec<Live2DDrawItem>,
+    pub mask_sources: Vec<Live2DDrawItem>,
     pub fringe_indices: Vec<usize>,
     pub lash_through_indices: Vec<usize>,
     pub brow_indices: Vec<usize>,
@@ -128,7 +132,8 @@ pub struct Live2DDeformState {
     fringe_indices: Vec<usize>,
     lash_through_indices: Vec<usize>,
     brow_indices: Vec<usize>,
-    hand_parts: Vec<(usize, bool, u8)>,
+    hands: hand2d::Hands,
+    hand3d_enabled: bool,
     static_indices: Vec<u32>,
     static_wire_indices: Vec<u32>,
     total_vertices: usize,
@@ -139,308 +144,13 @@ pub struct Live2DDeformState {
     /// Smoothed 2D-rest (`0.0`) -> 3D-active (`1.0`) hand blend for `[Right, Left]`.
     hand3d_blend: [f32; 2],
     arm_pose: arm_pose::ArmPoseSwapState,
+    eye_motion: [eye_gaze::EyeMotion; 2],
+    layers: layers::Layers,
     last_eval_time: Option<f32>,
     last_eval_dt: f32,
 }
 
 impl Live2DDeformState {
-    pub fn new(mut manifest: RigManifest) -> Self {
-        let anchors = compute_unified_anchors(&manifest);
-        let mut by_id = HashMap::with_capacity(manifest.parts.len());
-        for (i, p) in manifest.parts.iter().enumerate() {
-            by_id.insert(p.id.as_str(), i);
-        }
-
-        let mut grip_targets = vec![false; manifest.parts.len()];
-        for p in &manifest.parts {
-            if let Some(g) = &p.grip {
-                if let Some(&idx) = by_id.get(g.part.as_str()) {
-                    grip_targets[idx] = true;
-                }
-                if let Some(p2) = &g.part2
-                    && let Some(&idx) = by_id.get(p2.as_str())
-                {
-                    grip_targets[idx] = true;
-                }
-            }
-        }
-
-        let mut parts = Vec::with_capacity(manifest.parts.len());
-        let mut static_indices = Vec::new();
-        let mut static_wire_indices = Vec::new();
-        let mut total_vertices = 0usize;
-        let mut fringe_indices = Vec::new();
-        let mut lash_through_indices = Vec::new();
-        let mut brow_indices = Vec::new();
-        let mut hand_parts = Vec::new();
-
-        for (idx, meta) in manifest.parts.iter().enumerate() {
-            let resolved = resolve_role(
-                &meta.id,
-                &meta.group,
-                meta.role.as_deref(),
-                meta.side.as_deref(),
-                meta.role_as.as_deref(),
-            );
-            let bust_mode = classify_bust_mode(resolved.role, meta, manifest.bust);
-            let built = build_part_mesh(
-                meta,
-                resolved.role,
-                bust_mode,
-                manifest.bust,
-                grip_targets[idx],
-            );
-            let v_count = built.base_positions.len() / 2;
-            let base_v = total_vertices as u32;
-            total_vertices += v_count;
-
-            let index_start = static_indices.len() as u32;
-            for &i in &built.indices {
-                static_indices.push(base_v + u32::from(i));
-            }
-            let index_count = built.indices.len() as u32;
-
-            let wire_index_start = static_wire_indices.len() as u32;
-            for &i in &built.wire_indices {
-                static_wire_indices.push(base_v + u32::from(i));
-            }
-            let wire_index_count = built.wire_indices.len() as u32;
-
-            let mut vertex_blends = Vec::new();
-            let mut opacity_blends = Vec::new();
-            for blend in &manifest.blends {
-                for pt in &blend.parts {
-                    if pt.part != meta.id {
-                        continue;
-                    }
-                    if pt.opacity.iter().any(|&o| o.abs() > 1e-5) {
-                        opacity_blends.push(OpacityBlend {
-                            param: blend.param.clone(),
-                            keys: blend.keys.clone(),
-                            values: pt.opacity.clone(),
-                        });
-                    }
-                    if let Some(shapes) = &pt.shapes {
-                        let forms: Vec<Vec<f32>> = shapes
-                            .iter()
-                            .map(|sh| {
-                                let mut f = vec![0.0f32; built.base_positions.len()];
-                                add_vertex_shape_into(sh, &built.base_positions, &mut f);
-                                f
-                            })
-                            .collect();
-                        vertex_blends.push(BakedVertexBlend {
-                            param: blend.param.clone(),
-                            keys: blend.keys.clone(),
-                            forms,
-                        });
-                    }
-                }
-            }
-
-            if resolved.role == PartRole::HairBangs {
-                fringe_indices.push(idx);
-            }
-            if matches!(
-                resolved.role,
-                PartRole::EyeLashesUpper | PartRole::EyeCrease | PartRole::EyeClosed
-            ) {
-                lash_through_indices.push(idx);
-            }
-            if resolved.role == PartRole::Brow {
-                brow_indices.push(idx);
-            }
-            if let Some((is_l, gesture)) = classify_hand_part(&meta.id) {
-                hand_parts.push((idx, is_l, gesture));
-            }
-
-            let clip_by_index = meta
-                .clip_by
-                .as_deref()
-                .and_then(|cid| by_id.get(cid).copied());
-
-            let mut runtime_meta = meta.clone();
-            // Drop authored raw mesh vectors from runtime metadata once baked into flat buffers.
-            runtime_meta.mesh = None;
-
-            parts.push(RuntimePart {
-                meta: runtime_meta,
-                role: resolved.role,
-                side_sign: resolved.side,
-                bust_mode,
-                bust_anchor: [
-                    meta.bounds.x + meta.bounds.w * 0.5,
-                    meta.bounds.y + meta.bounds.h * 0.75,
-                ],
-                hash_phase: if matches!(resolved.role, PartRole::Twintail | PartRole::PropHand) {
-                    0.0
-                } else {
-                    hash_id_to_phase(&meta.id)
-                },
-                is_back_layer: meta.id.ends_with("_back"),
-                is_bow_head: meta.id.starts_with("bow_head_"),
-                is_neck_sub_part: meta.id.contains("neck"),
-                is_iris_glow: meta.id.contains("iris_glow"),
-                is_tail_glow: meta.id.contains("whale_tail_glow"),
-                is_skirt_panel: meta.id.starts_with("skirt_panel_"),
-                is_skirt_ribbon: meta.id.starts_with("skirt_ribbon_"),
-                deformed_positions: built.base_positions.clone(),
-                vertex_offset_scratch: vec![0.0; built.base_positions.len()],
-                base_positions: built.base_positions,
-                uvs: built.uvs,
-                grid: built.grid,
-                vertex_blends,
-                opacity_blends,
-                deformer_chain: Vec::new(),
-                clip_by_index,
-                live_opacity: meta.opacity,
-                live_led_glow: 0.0,
-                live_cheek_blush: 0.0,
-                live_sparkle_boost: 0.0,
-                live_v_clip: [-1.0, 0.0],
-                base_vertex_offset: base_v,
-                index_start,
-                index_count,
-                wire_index_start,
-                wire_index_count,
-            });
-        }
-
-        // Compile head9Axis / top-level deformers.
-        let mut deformers = Vec::new();
-        let mut deformer_states = Vec::new();
-        if let Some(h9) = &manifest.head9axis {
-            let mut def_by_id = HashMap::new();
-            let mut parent_indices = Vec::new();
-            for def in &h9.deformers {
-                let di = deformers.len();
-                def_by_id.insert(def.id.as_str(), di);
-                let parent = def
-                    .parent
-                    .as_deref()
-                    .and_then(|pid| def_by_id.get(pid).copied());
-                parent_indices.push(parent);
-                let n = if def.is_rotation {
-                    1
-                } else if let Some([c, r]) = def.lattice {
-                    (c + 1) * (r + 1)
-                } else {
-                    16
-                };
-                deformer_states.push(DeformerState::from_deformer(def, parent));
-                deformers.push(RuntimeDeformer {
-                    is_rotation: def.is_rotation,
-                    is_cubic_bezier: !def.is_rotation && def.lattice.is_none(),
-                    keyforms: compile_keyforms(&def.keyforms, n),
-                    blends: Vec::new(),
-                    live_dx: vec![0.0; n],
-                    live_dy: vec![0.0; n],
-                    blend_dx: vec![0.0; n],
-                    blend_dy: vec![0.0; n],
-                    sample_dx: [0.0; 16],
-                    sample_dy: [0.0; 16],
-                });
-            }
-            for blend in &manifest.blends {
-                for dt in &blend.deformers {
-                    if let Some(target) = deformers.get_mut(dt.deformer) {
-                        let n = target.live_dx.len();
-                        target.blends.push(compile_keyforms(&dt.keyforms, n));
-                    }
-                }
-            }
-            for (di, def) in h9.deformers.iter().enumerate() {
-                for pid in &def.parts {
-                    if let Some(&pidx) = by_id.get(pid.as_str()) {
-                        let mut chain = Vec::new();
-                        let mut cur = Some(di);
-                        while let Some(k) = cur {
-                            if chain.len() >= 32 {
-                                break;
-                            }
-                            chain.push(k);
-                            cur = parent_indices[k];
-                        }
-                        parts[pidx].deformer_chain = chain;
-                    }
-                }
-            }
-        }
-
-        let grip_order = resolve_grip_order(&manifest.parts);
-        let grip_target_indices: Vec<(Option<usize>, Option<usize>)> = manifest
-            .parts
-            .iter()
-            .map(|p| {
-                let Some(g) = &p.grip else {
-                    return (None, None);
-                };
-                let t1 = by_id.get(g.part.as_str()).copied();
-                let t2 = g
-                    .part2
-                    .as_deref()
-                    .and_then(|id| by_id.get(id).copied())
-                    .or(t1);
-                (t1, t2)
-            })
-            .collect();
-
-        let mut glues = Vec::new();
-        for g in &manifest.glue {
-            if let (Some(&ai), Some(&bi)) = (by_id.get(g.a.as_str()), by_id.get(g.b.as_str())) {
-                let pairs = build_glue_pairs(
-                    &parts[ai].base_positions,
-                    &parts[bi].base_positions,
-                    g.near,
-                    g.within,
-                );
-                if !pairs.is_empty() {
-                    glues.push(RuntimeGlue {
-                        spec: g.clone(),
-                        a_idx: ai,
-                        b_idx: bi,
-                        pairs,
-                    });
-                }
-            }
-        }
-
-        // Free authored raw PartMesh buffers from manifest now that meshes are baked.
-        for p in &mut manifest.parts {
-            p.mesh = None;
-        }
-        // Free raw blends & head9axis JSON payloads already compiled into RuntimeDeformer/RuntimePart.
-        manifest.blends.clear();
-        manifest.blends.shrink_to_fit();
-        manifest.head9axis = None;
-
-        let arm_pose = arm_pose::ArmPoseSwapState::from_parts(&manifest.parts);
-        Self {
-            manifest,
-            anchors,
-            parts,
-            deformers,
-            deformer_states,
-            grip_order,
-            grip_target_indices,
-            glues,
-            fringe_indices,
-            lash_through_indices,
-            brow_indices,
-            hand_parts,
-            static_indices,
-            static_wire_indices,
-            total_vertices,
-            shared_skin_cache: Default::default(),
-            last_anchor_frames: Default::default(),
-            last_hand_drive: [(0.0, 0.0, 0.0); 2],
-            hand3d_blend: [0.0, 0.0],
-            arm_pose,
-            last_eval_time: None,
-            last_eval_dt: 1.0 / 60.0,
-        }
-    }
-
     pub fn manifest(&self) -> &RigManifest {
         &self.manifest
     }
@@ -497,11 +207,21 @@ impl Live2DDeformState {
         }
     }
 
+    /// A hand transition must finish even in manual mode with physics disabled.
+    pub fn hand_transition_active(&self) -> bool {
+        self.hands.moving()
+            || self.arm_pose.is_transitioning()
+            || self.hand3d_blend.iter().any(|&b| b > 0.005 && b < 0.995)
+    }
+
+    /// Keep evaluating an eye until the last blink impulse has decayed.
+    pub fn eye_inertia_active(&self) -> bool {
+        self.eye_motion.iter().any(eye_gaze::EyeMotion::settling)
+    }
+
     /// Visible geometry whose positions depend on time even with unchanged parameters.
     pub fn has_time_animated_geometry(&self) -> bool {
-        if self.arm_pose.is_transitioning()
-            || self.hand3d_blend.iter().any(|&b| b > 0.005 && b < 0.995)
-        {
+        if self.hand_transition_active() || self.eye_inertia_active() {
             return true;
         }
         self.parts.iter().any(|part| {
@@ -509,6 +229,10 @@ impl Live2DDeformState {
                 && part.live_opacity > 0.001
                 && matches!(part.role, PartRole::EyeStarry | PartRole::PropFloat)
         })
+    }
+
+    pub fn reset_layers(&mut self) {
+        self.layers.reset();
     }
 
     /// Evaluates one frame of deformation into `out` (reusing its allocations).
@@ -521,56 +245,59 @@ impl Live2DDeformState {
         out: &mut Live2DFrameOutput,
     ) {
         // Sync visibility with hand gesture switching + user hidden layers.
-        let gesture_r_f = params.get("ParamHandRGesture").clamp(0.0, 4.0);
-        let gesture_l_f = params.get("ParamHandLGesture").clamp(0.0, 4.0);
-        let gesture_r = gesture_r_f.round() as u8;
-        let gesture_l = gesture_l_f.round() as u8;
+        let gesture_r_f = params.get("ParamHandRGesture").clamp(0.0, 5.0);
+        let gesture_l_f = params.get("ParamHandLGesture").clamp(0.0, 5.0);
+        if params.reset_layers || self.last_eval_time.is_some_and(|t| time_secs < t || time_secs-t > 0.1) {
+            self.reset_layers();
+        }
         self.last_eval_dt = match self.last_eval_time {
             Some(prev) if time_secs > prev => (time_secs - prev).clamp(1.0 / 240.0, 0.05),
             _ => 1.0 / 60.0,
         };
+        if self.manifest.render.eye_lids.is_some() {
+            let dt = self
+                .last_eval_time
+                .map(|last| time_secs - last)
+                .unwrap_or(0.);
+            for (motion, id) in self
+                .eye_motion
+                .iter_mut()
+                .zip(["ParamEyeLOpen", "ParamEyeROpen"])
+            {
+                motion.advance(params.get(id), dt);
+            }
+        }
         self.last_eval_time = Some(time_secs);
         self.last_hand_drive = [
             (gesture_r_f, params.get("ParamArmR"), params.get("ParamWristR")),
             (gesture_l_f, params.get("ParamArmL"), params.get("ParamWristL")),
         ];
-        // Keep the open 2D hand as a fallback for rigs without articulated hands.
-        if params.get("ParamChestHeart") > 0.5 {
+        if params.get("ParamHand3DEnabled") >= 0.5 && params.get("ParamChestHeart") > 0.5 {
             for drive in &mut self.last_hand_drive {
                 drive.0 = 5.;
             }
         }
         let tears = params.get("ParamTears").clamp(0., 1.);
+        let cheek = params.get("ParamCheek").clamp(0., 1.);
         out.hand3d = [None, None];
         out.arm_shadow = ArmDepthShadow::default();
         for (idx, part) in self.parts.iter_mut().enumerate() {
+            part.meta.opacity = self.manifest.parts[idx].opacity;
             let authored_vis = self.manifest.parts[idx].visible;
             let tear = matches!(part.meta.id.as_str(), "eye_R_tear" | "eye_L_tear");
-            part.meta.visible = (authored_vis || (tear && tears > 0.004))
+            let blush = part.role == PartRole::Blush;
+            part.meta.visible = (authored_vis
+                || (tear && tears > 0.004)
+                || (blush && cheek > 0.004))
                 && !hidden_layers.iter().any(|h| h == &part.meta.id);
             if tear && !authored_vis {
                 part.meta.opacity = self.manifest.parts[idx].opacity * tears;
             }
-        }
-        if self.manifest.capabilities.hand_gestures_r || self.manifest.capabilities.hand_gestures_l
-        {
-            for &(idx, is_l, g) in &self.hand_parts {
-                let active = if is_l {
-                    if self.manifest.capabilities.hand_gestures_l {
-                        gesture_l
-                    } else {
-                        continue;
-                    }
-                } else if self.manifest.capabilities.hand_gestures_r {
-                    gesture_r
-                } else {
-                    continue;
-                };
-                if !hidden_layers.iter().any(|h| h == &self.parts[idx].meta.id) {
-                    self.parts[idx].meta.visible = g == active;
-                }
+            if blush && !authored_vis {
+                part.meta.opacity = self.manifest.parts[idx].opacity * cheek;
             }
         }
+        self.update_hands(params, hidden_layers);
         self.arm_pose.step_and_visibility(params, self.last_eval_dt, hidden_layers, &mut self.parts);
 
         let turn_on = head9axis_enabled && self.manifest.capabilities.head9axis;
@@ -703,6 +430,7 @@ impl Live2DDeformState {
                 &self.manifest,
                 &self.anchors,
                 part_kin,
+                self.eye_motion,
                 &self.deformer_states,
                 grip_vis,
                 suppress_arm_ffd,
@@ -711,6 +439,7 @@ impl Live2DDeformState {
             );
         }
 
+        self.deform_hands();
         self.apply_grips(&kin);
         self.apply_glues(params);
         self.arm_pose.apply_opacity_and_sway(params, kin.body_shift, &mut self.parts);
@@ -731,6 +460,7 @@ impl Live2DDeformState {
             }
         }
 
+        self.layers.update(params.get("ParamAngleX"), &self.parts);
         let last_fringe = self
             .fringe_indices
             .iter()
@@ -739,8 +469,9 @@ impl Live2DDeformState {
             .find(|&i| self.parts[i].meta.visible && self.parts[i].live_opacity > 0.02);
 
         out.draw_items.clear();
+        out.mask_sources.clear();
         for (idx, part) in self.parts.iter().enumerate() {
-            if part.meta.mask_only || !part.meta.visible || part.live_opacity <= 0.004 {
+            if !part.meta.visible || part.live_opacity <= 0.004 {
                 continue;
             }
             let clip_by = if part.role == PartRole::MouthTongueOut {
@@ -756,7 +487,7 @@ impl Live2DDeformState {
                     }
                 }
             }
-            out.draw_items.push(Live2DDrawItem {
+            let item = Live2DDrawItem {
                 part_index: idx,
                 index_start: part.index_start,
                 index_count: part.index_count,
@@ -779,9 +510,23 @@ impl Live2DDeformState {
                 hand3d_side: classify_hand_part(&part.meta.id).map(|(is_l, _)| u8::from(is_l)),
                 hand3d_replace: classify_hand_part(&part.meta.id).is_some(),
                 arm_shadow_role: 0,
-            });
+            };
+            if part.meta.mask_only {
+                out.mask_sources.push(item);
+            } else {
+                out.draw_items.push(item);
+            }
         }
 
+        self.layers.sort(&mut out.draw_items);
+        if self.layers.is_dynamic() {
+            let last = out.draw_items.iter().rposition(|item| {
+                self.fringe_indices.contains(&item.part_index) && item.opacity > 0.02
+            });
+            for (i,item) in out.draw_items.iter_mut().enumerate() {
+                item.is_fringe_last = last == Some(i);
+            }
+        }
         out.fringe_indices.clear();
         out.fringe_indices.extend_from_slice(&self.fringe_indices);
         out.lash_through_indices.clear();

@@ -170,6 +170,7 @@ pub struct Live2DMotionPlayer {
     playing: bool,
     speed: f32,
     loop_override: Option<bool>,
+    fading_eyes: [bool; 2],
     blend_from: Option<Live2DParams>,
     blend_elapsed: f32,
     blend_duration: f32,
@@ -197,6 +198,7 @@ impl Live2DMotionPlayer {
             playing: true,
             speed: 0.5, // Matches Studio default 0.50x comfortable speed
             loop_override: None,
+            fading_eyes: [false; 2],
             blend_from: None,
             blend_elapsed: 0.0,
             blend_duration: 0.30,
@@ -204,7 +206,20 @@ impl Live2DMotionPlayer {
     }
 
     pub fn set_clips_with_rig(&mut self, rig_clips: &[MotionClip]) {
-        let mut combined = builtin_motion_clips();
+        self.clips = Self::merge_rig_clips(builtin_motion_clips(), rig_clips);
+        self.active_index = rig_clips.first()
+            .and_then(|first| self.clips.iter().position(|c| c.id == first.id))
+            .unwrap_or(0);
+        self.compiled = CompiledClip::new(&self.clips[self.active_index]);
+        self.time_sec = 0.0;
+        self.blend_from = None;
+    }
+
+    pub fn studio_with_rig(rig_clips: &[MotionClip]) -> Self {
+        Self::new(Self::merge_rig_clips(studio_motion_clips(), rig_clips))
+    }
+
+    fn merge_rig_clips(mut combined: Vec<MotionClip>, rig_clips: &[MotionClip]) -> Vec<MotionClip> {
         for clip in rig_clips {
             if let Some(existing) = combined.iter_mut().find(|c| c.id == clip.id) {
                 *existing = clip.clone();
@@ -218,16 +233,7 @@ impl Live2DMotionPlayer {
                 combined.push(gesture);
             }
         }
-        // Prefer the first rig-specific clip (e.g. head_sculpt_17s) if present.
-        let preferred = rig_clips
-            .first()
-            .and_then(|first| combined.iter().position(|c| c.id == first.id))
-            .unwrap_or(0);
-        self.clips = combined;
-        self.active_index = preferred;
-        self.compiled = CompiledClip::new(&self.clips[preferred]);
-        self.time_sec = 0.0;
-        self.blend_from = None;
+        combined
     }
 
     pub fn clips(&self) -> &[MotionClip] {
@@ -262,11 +268,22 @@ impl Live2DMotionPlayer {
         self.speed = speed.clamp(0.25, 2.5);
     }
 
+    pub fn controlled_eyes(&self) -> [bool; 2] {
+        let ids = ["ParamEyeLOpen", "ParamEyeROpen"];
+        let incoming = self.blend_from.is_none() || self.blend_elapsed > 0.;
+        std::array::from_fn(|i| {
+            // Paused and finished clips still sample their authored tracks.
+            (incoming && self.compiled.controls(ids[i]))
+                || (self.blend_from.is_some() && self.fading_eyes[i])
+        })
+    }
+
     pub fn select_clip(&mut self, index: usize, current_pose: Option<&Live2DParams>) {
         if index >= self.clips.len() {
             return;
         }
         if let Some(pose) = current_pose {
+            self.fading_eyes = self.controlled_eyes();
             self.blend_from = Some(pose.clone());
             self.blend_elapsed = 0.0;
             self.blend_duration = 0.32;
@@ -282,6 +299,7 @@ impl Live2DMotionPlayer {
     }
 
     pub fn begin_crossfade(&mut self, from_pose: &Live2DParams, duration_sec: f32) {
+        self.fading_eyes = self.controlled_eyes();
         self.blend_from = Some(from_pose.clone());
         self.blend_elapsed = 0.0;
         self.blend_duration = duration_sec.max(0.05);
@@ -348,7 +366,13 @@ impl Live2DMotionPlayer {
             let mut blended = sampled.clone();
             for (k, b_val) in sampled.iter() {
                 let a_val = from.get(k);
-                blended.set_unclamped(k, a_val + (b_val - a_val) * w);
+                let value = if matches!(k, "ParamHandRGesture" | "ParamHandLGesture") {
+                    // Gesture values are artwork IDs. Only the hand deformer blends them.
+                    if w < 0.5 { a_val } else { b_val }
+                } else {
+                    a_val + (b_val - a_val) * w
+                };
+                blended.set_unclamped(k, value);
             }
             return blended;
         }
@@ -383,7 +407,8 @@ pub fn classify_hand_part(part_id: &str) -> Option<(bool, u8)> {
         "point" => 2,
         "fist" => 3,
         "peace" => 4,
-        _ => return None,
+        "heart" => 5,
+        _ => 0,
     };
     Some((is_left, idx))
 }

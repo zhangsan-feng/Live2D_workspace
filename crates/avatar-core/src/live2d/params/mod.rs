@@ -1,6 +1,9 @@
 //! Canonical Live2D parameters and presets.
 
 mod core;
+mod hand;
+pub use hand::map_vtube_hand;
+pub(crate) use hand::CURL_IDS;
 mod presets;
 mod registry;
 

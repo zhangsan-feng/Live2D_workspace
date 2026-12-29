@@ -15,9 +15,11 @@ use crate::live2d::{
 
 pub(crate) struct HeadVertexCtx<'a> {
     pub part: &'a RuntimePart,
+    pub strand: Option<(&'a crate::live2d::strand::StrandMotion, [f32; 2], f32)>,
     pub p: &'a Live2DParams,
     pub anchors: &'a UnifiedAnchors,
     pub kin: &'a FrameKinematics,
+    pub(super) lids: Option<super::eye_lids::Lids<'a>>,
     pub(super) eye_globe: EyeGlobeTransform,
     pub root_x: f32,
     pub root_y: f32,
@@ -61,6 +63,7 @@ pub(crate) struct HeadVertexCtx<'a> {
 pub(crate) fn deform_head_or_prop_vertex(
     ctx: &HeadVertexCtx<'_>,
     role: PartRole,
+    vertex_idx: usize,
     mut x: f32,
     mut y: f32,
     bx0: f32,
@@ -75,6 +78,54 @@ pub(crate) fn deform_head_or_prop_vertex(
     let mut h9_local = [bx0, by0];
     let mut h9_local_set = false;
 
+    if let Some((motion, root, angle)) = ctx.strand {
+        let [dx, dy] = ctx
+            .part
+            .strand_bindings
+            .get(vertex_idx)
+            .copied()
+            .map_or_else(|| motion.offset([bx0, by0]), |bind| motion.offset_bound(bind));
+        if role == PartRole::Pendant {
+            let local = motion.apply_keep_out([bx0, by0], [x + dx, y + dy]);
+            let [ax, ay] = motion.anchor;
+            let [rx, ry] = rotate_2d(local[0], local[1], ax, ay, angle);
+            return ([root[0] + rx - ax, root[1] + ry - ay], local, true);
+        }
+        let phase_scale = 1.0 + ctx.strand_lag * 0.25;
+        let local = motion.apply_keep_out([bx0, by0], [x + dx * phase_scale, y + dy * phase_scale]);
+        let mut out = kin.apply_head_transform(local[0], local[1], role);
+        if matches!(
+            role,
+            PartRole::HairSide
+                | PartRole::HairBackStrand
+                | PartRole::BackHairWarp
+                | PartRole::Twintail
+        ) {
+            out = kin.relax_hair(out[0], out[1], by0);
+        }
+        return (out, local, true);
+    }
+    if ctx.part.meta.hair_mode.as_deref() == Some("tuft") {
+        let span = (ctx.root_y-b.y).max(1.);
+        let outward = (bx0-ctx.root_x)*(ctx.root_x-kin.head_base_x).signum();
+        let t = clamp01(((ctx.root_y-by0)+outward.max(0.)*0.35)/span);
+        let side = (ctx.root_x-kin.head_base_x).signum();
+        let bend = t*t;
+        let local = [
+            x+bend*(ctx.hair_side1*12.+ctx.hair_side2*8.+side*kin.breath*2.),
+            y-bend*side*ctx.hair_side1*5.,
+        ];
+        return (kin.apply_head_transform(local[0],local[1],role),local,true);
+    }
+    if let Some(lids) = ctx.lids {
+        if let Some(local) = lids.map(role, x, y, u) {
+            return (
+                kin.apply_eye_transform(local[0], local[1], ctx.is_left),
+                local,
+                true,
+            );
+        }
+    }
     match role {
         PartRole::Twintail => {
             let s = if ctx.is_left { 1.0 } else { -1.0 };
@@ -246,7 +297,12 @@ pub(crate) fn deform_head_or_prop_vertex(
         }
         PartRole::EyeClosed => {
             let smile = if ctx.is_left { kin.smile_l } else { kin.smile_r };
-            y += (0.55 - smile) * 6.0 * eval_bezier_path_1d(u, 0.1, 1.1, 1.1, 0.1);
+            // Scale crescent arch by eye_blink_scale so happy closed eyes form a
+            // clear upward anime arc (^ ^) across both 1K and 2K+ canvases.
+            y += (0.45 - smile * 1.35)
+                * 9.0
+                * anchors.eye_blink_scale
+                * eval_bezier_path_1d(u, 0.05, 1.12, 1.12, 0.05);
             h9_local = [x, y];
             h9_local_set = true;
             [x, y] = kin.apply_eye_transform(x, y, ctx.is_left);
@@ -259,8 +315,19 @@ pub(crate) fn deform_head_or_prop_vertex(
             [x, y] = kin.apply_eye_transform(x, y, ctx.is_left);
         }
         PartRole::Brow => {
-            let by_p = p.get(if ctx.is_left { "ParamBrowLY" } else { "ParamBrowRY" });
-            let bf_p = p.get(if ctx.is_left { "ParamBrowLForm" } else { "ParamBrowRForm" });
+            let by_p = p.get(if ctx.is_left {
+                "ParamBrowLY"
+            } else {
+                "ParamBrowRY"
+            });
+            let bf_p = p.get(if ctx.is_left {
+                "ParamBrowLForm"
+            } else {
+                "ParamBrowRForm"
+            });
+            if let Some(lids) = ctx.lids {
+                y += lids.motion.squeeze * 22. * (1. - by_p.abs().max(bf_p.abs()).min(1.));
+            }
             y -= bf_p * 3.8 * eval_bezier_path_1d(u, -0.3, 1.0, 1.0, -0.3);
             let r = rotate_2d_cos_sin(x, y, ctx.box_cx, ctx.box_cy, ctx.brow_cos, ctx.brow_sin);
             h9_local = [r[0], r[1] - by_p * 10.5];

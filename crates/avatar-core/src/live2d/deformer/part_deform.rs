@@ -1,5 +1,7 @@
 //! Per-part mesh vertex deformation covering every Live2D semantic role.
 
+mod opacity;
+
 use super::{
     anchors::{BustMode, UnifiedAnchors},
     eye_gaze::EyeGlobeTransform,
@@ -9,11 +11,11 @@ use super::{
 };
 use crate::live2d::{
     grip_glue::{PartGridMeta, resolve_effective_grip_mode},
-    keyforms::{DeformerState, blend_segment, eval_blend_scalar, map_deformer_point},
+    keyforms::{DeformerState, blend_segment, map_deformer_point},
     manifest::{PartGripMode, PartMeta, RigManifest},
     math::{
-        clamp01, eval_angle_fade, eval_bezier_path_1d, eval_cubic_warp_delta, gaze_travel,
-        star_alpha, star_scale,
+        clamp01, eval_bezier_path_1d, eval_cubic_warp_delta, gaze_travel,
+        star_scale,
     },
     params::Live2DParams,
     roles::PartRole,
@@ -59,7 +61,9 @@ pub struct RuntimePart {
     pub vertex_blends: Vec<BakedVertexBlend>,
     pub opacity_blends: Vec<OpacityBlend>,
     pub deformer_chain: Vec<usize>,
+    pub strand_bindings: Vec<crate::live2d::strand::StrandVertexBind>,
     pub clip_by_index: Option<usize>,
+    pub(super) iris_margin: [f32; 2],
     pub live_opacity: f32,
     pub live_led_glow: f32,
     pub live_cheek_blush: f32,
@@ -80,6 +84,7 @@ pub(super) fn deform_single_part(
     manifest: &RigManifest,
     anchors: &UnifiedAnchors,
     kin: &FrameKinematics,
+    motion: [super::eye_gaze::EyeMotion; 2],
     deformer_states: &[DeformerState],
     grip_target_visible: bool,
     suppress_arm_ffd: bool,
@@ -87,6 +92,23 @@ pub(super) fn deform_single_part(
     shoulder_attachment: Option<ShoulderAttachment>,
 ) {
     let role = part.role;
+    let turn = &part.meta.turn;
+    let depth = turn.depth;
+    let mut adjusted;
+    let kin = if kin.surface.is_some() && (turn.legacy || depth.is_some()) {
+        adjusted = kin.clone();
+        if turn.legacy {
+            adjusted.surface = None;
+        } else {
+            adjusted.depth = depth;
+            if crate::live2d::roles::is_eye_role(role) {
+                adjusted.eye_depth = depth;
+            }
+        }
+        &adjusted
+    } else {
+        kin
+    };
     let b = part.meta.bounds;
     let root_x = part.meta.pivot[0];
     let root_y = part.meta.pivot[1];
@@ -116,121 +138,22 @@ pub(super) fn deform_single_part(
         }
     }
 
-    // 2. Compute live opacity and shader effect parameters.
-    let mut opacity = part.meta.opacity;
-    let mut led_glow = 0.0f32;
-    let mut cheek_blush = 0.0f32;
-    let mut sparkle_boost = 0.0f32;
     let eye_open = if is_left { kin.open_l } else { kin.open_r };
-    let eye_closed_f = if is_left {
-        kin.closed_factor_l
-    } else {
-        kin.closed_factor_r
-    };
-
-    match role {
-        PartRole::EyeClosed => opacity = clamp01(part.meta.opacity) * clamp01(eye_closed_f),
-        PartRole::EyeSclera
-        | PartRole::EyeIris
-        | PartRole::EyePupil
-        | PartRole::EyeHighlightMain
-        | PartRole::EyeHighlightSub
-        | PartRole::EyeLashesUpper
-        | PartRole::EyeLashesLower
-        | PartRole::EyeGeneric => {
-            let close_fade = if eye_open < 0.16 {
-                ((eye_open - 0.04) / 0.12).max(0.0)
-            } else {
-                1.0
-            };
-            opacity *= (1.0 - eye_closed_f * 1.15).max(0.0) * close_fade;
-        }
-        PartRole::EyeStarry => {
-            opacity = star_alpha(part.meta.opacity, kin.starry, eye_closed_f, eye_open);
-        }
-        PartRole::EyeCrease => {
-            opacity *= (1.0 - eye_closed_f * 0.7).max(0.28);
-        }
-        PartRole::MouthClosed => opacity *= kin.closed_mouth_alpha,
-        PartRole::MouthPout => opacity *= kin.pout_alpha,
-        PartRole::MouthTongue => {
-            opacity = kin.tongue.inner_alpha(
-                part.meta.opacity * kin.fine.cavity_alpha,
-                kin.open_alpha,
-                kin.pout_blend,
-            );
-        }
-        PartRole::MouthCavity => {
-            let dim = if part.meta.id.starts_with("mouth_lip_open") {
-                1.0
-            } else {
-                kin.fine.cavity_alpha
-            };
-            opacity *= kin.open_alpha * (1.0 - kin.pout_blend) * dim;
-        }
-        PartRole::MouthTongueOut => {
-            opacity = kin.tongue.out_layer_alpha(part.meta.opacity, kin.open_alpha);
-        }
-        PartRole::MouthTeeth => {
-            opacity *= kin.open_alpha * (1.0 - kin.pout_blend) * kin.fine.teeth_alpha;
-        }
-        PartRole::MouthGeneric => {
-            opacity *= kin.open_alpha.max(0.15) * kin.fine.cavity_alpha;
-        }
-        _ => {}
-    }
-
-    if role == PartRole::CatEar && part.meta.led_glow.unwrap_or(manifest.capabilities.led_glow) {
-        led_glow = ((p.get("ParamCatEarGlow") - 0.45) * 0.95).max(0.0);
-    }
-    if role == PartRole::Butterfly {
-        sparkle_boost =
-            0.25 + (kin.smile_l + kin.smile_r) * 0.2 + p.get("ParamCatEarBounce").abs() * 0.35;
-    }
-    if role == PartRole::FaceBase && part.meta.role_as.is_none() && !anchors.has_dedicated_blush {
-        let mut cb = p.get("ParamCheek").max(0.0);
-        if let Some(curve) = manifest.render.cheek_curve {
-            cb = cb.min(1.0).powf(curve);
-        }
-        cheek_blush = cb;
-    }
-    if role == PartRole::Blush {
-        opacity *= (0.2 + p.get("ParamCheek") * 0.68).clamp(0.15, 0.88);
-    }
-    if matches!(
-        role,
-        PartRole::EyeHighlightMain | PartRole::EyeHighlightSub | PartRole::EyeStarry
-    ) {
-        sparkle_boost = 0.7 + (kin.smile_l + kin.smile_r) * 0.35 + kin.starry * 0.45;
-    } else if part.is_iris_glow {
-        sparkle_boost = 0.42 + (kin.smile_l + kin.smile_r) * 0.25 + kin.starry * 0.35;
-    } else if part.is_tail_glow {
-        sparkle_boost = 0.22 + p.get("ParamTailSway").abs() * 0.25;
-    }
-    if role == PartRole::NeckShadow && !kin.collar_pinned {
-        opacity *= (0.72 - kin.ay * 0.35).clamp(0.35, 1.0);
-    }
-    if let Some(fade) = part.meta.angle_opacity {
-        let (ax_d, ay_d) = if kin.turn_on {
-            (kin.angle_x_deg, kin.angle_y_deg)
-        } else {
-            (0.0, 0.0)
-        };
-        opacity *= eval_angle_fade(fade, ax_d, ay_d);
-    }
-    for ob in &part.opacity_blends {
-        opacity += eval_blend_scalar(&ob.keys, &ob.values, p.get(&ob.param));
-    }
-    part.live_opacity = opacity.clamp(0.0, 1.0);
-    part.live_led_glow = led_glow;
-    part.live_cheek_blush = cheek_blush;
-    part.live_sparkle_boost = sparkle_boost;
-    part.live_v_clip = if role == PartRole::MouthTongueOut {
-        kin.tongue.out_layer_cut(b.h)
-    } else {
-        [-1.0, 0.0]
-    };
-
+    let lids = manifest
+        .render
+        .eye_lids
+        .as_ref()
+        .filter(|_| crate::live2d::roles::is_eye_role(role) || role == PartRole::Brow)
+        .map(|cfg| {
+            super::eye_lids::Lids::new(
+                cfg,
+                is_left,
+                eye_open,
+                if is_left { kin.smile_l } else { kin.smile_r },
+                motion[usize::from(!is_left)],
+            )
+        });
+    opacity::apply(part, p, manifest, anchors, kin, lids);
     // 3. Precompute per-part scalars before the hot vertex loop.
     let look_x = kin.look[if is_left { 0 } else { 2 }];
     let look_y = kin.look[if is_left { 1 } else { 3 }];
@@ -243,13 +166,22 @@ pub(super) fn deform_single_part(
     let eye_jx = p.get("ParamEyeJellyX") * manifest.render.eye_jelly_gain;
     let eye_jy = p.get("ParamEyeJellyY") * manifest.render.eye_jelly_gain;
     let eye_globe = EyeGlobeTransform::new(
-        if is_left { manifest.eye_l_center } else { manifest.eye_r_center },
+        if is_left {
+            manifest.eye_l_center
+        } else {
+            manifest.eye_r_center
+        },
         eg,
         [look_x, look_y],
         [eye_jx, eye_jy],
         [anchors.eye_gaze_scale_x, anchors.eye_gaze_scale_y],
         eye_open,
     );
+    let eye_globe = if let Some(lids) = lids {
+        eye_globe.with_inertia(role, lids.motion, part.iris_margin)
+    } else {
+        eye_globe
+    };
     let ribbon_turn = -p.get("ParamRibbonSway");
     let skirt_turn = -p.get("ParamSkirtSway");
 
@@ -430,12 +362,18 @@ pub(super) fn deform_single_part(
     let mut dst_buf = std::mem::take(&mut part.deformed_positions);
     dst_buf.resize(part.base_positions.len(), 0.0);
 
+    let strand = part.meta.turn.strand.as_ref().and_then(|id| p.strands.get(id)).map(|motion| {
+        let (root,angle) = kin.strand_root(motion.anchor,motion.rest[0]);
+        (motion,root,angle)
+    });
     let head_ctx = HeadVertexCtx {
+        strand,
         part,
         p,
         anchors,
         kin,
         eye_globe,
+        lids,
         root_x,
         root_y,
         box_cx,
@@ -673,7 +611,7 @@ pub(super) fn deform_single_part(
             }
             other => {
                 let (pt, loc, loc_set) =
-                    deform_head_or_prop_vertex(&head_ctx, other, x, y, bx0, by0, u, v);
+                    deform_head_or_prop_vertex(&head_ctx, other, i / 2, x, y, bx0, by0, u, v);
                 [x, y] = pt;
                 h9_local = loc;
                 h9_local_set = loc_set;

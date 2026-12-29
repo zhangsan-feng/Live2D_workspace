@@ -13,7 +13,7 @@ pub struct Live2DParamDef {
 }
 
 /// Complete parameter registry ported from `banana-live2d-player`.
-pub const PARAM_DEFINITIONS: &[Live2DParamDef] = &[
+const BASE: &[Live2DParamDef] = &[
     Live2DParamDef {
         id: "ParamAngleX",
         label_zh: "左右转 (X)",
@@ -501,24 +501,6 @@ pub const PARAM_DEFINITIONS: &[Live2DParamDef] = &[
         default_value: 0.0,
         read_only_physics: false,
     },
-    Live2DParamDef {
-        id: "ParamHandRGesture",
-        label_zh: "右手手势",
-        group: "body",
-        min: 0.0,
-        max: 4.0,
-        default_value: 0.0,
-        read_only_physics: false,
-    },
-    Live2DParamDef {
-        id: "ParamHandLGesture",
-        label_zh: "左手手势",
-        group: "body",
-        min: 0.0,
-        max: 4.0,
-        default_value: 0.0,
-        read_only_physics: false,
-    },
     // Physics outputs
     Live2DParamDef {
         id: "ParamHairFront",
@@ -718,16 +700,25 @@ pub const PARAM_DEFINITIONS: &[Live2DParamDef] = &[
         default_value: 0.0,
         read_only_physics: false,
     },
-    Live2DParamDef {
-        id: "ParamChestHeart",
-        label_zh: "胸前比心",
-        group: "body",
-        min: 0.0,
-        max: 1.0,
-        default_value: 0.0,
-        read_only_physics: false,
-    },
 ];
+
+const HAND: &[Live2DParamDef] = super::hand::DEFINITIONS;
+
+const fn definitions() -> [Live2DParamDef; BASE.len() + HAND.len()] {
+    let mut all = [BASE[0]; BASE.len() + HAND.len()];
+    let mut i = 0;
+    while i < BASE.len() {
+        all[i] = BASE[i];
+        i += 1;
+    }
+    while i < all.len() {
+        all[i] = HAND[i - BASE.len()];
+        i += 1;
+    }
+    all
+}
+
+pub const PARAM_DEFINITIONS: &[Live2DParamDef] = &definitions();
 
 pub fn param_def(id: &str) -> Option<&'static Live2DParamDef> {
     PARAM_DEFINITIONS.iter().find(|d| d.id == id)

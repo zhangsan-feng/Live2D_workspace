@@ -429,6 +429,7 @@ pub fn parse_rig_manifest_str(
             mesh: po.get("mesh").and_then(parse_part_mesh),
             drape: po.get("drape").and_then(parse_part_drape),
             follow_body: f32_val(po.get("followBody"), 0.0).clamp(0.0, 1.0),
+            turn: super::head_turn::part(rp),
             hair_mode: po
                 .get("hairMode")
                 .and_then(|v| v.as_str())
@@ -584,7 +585,20 @@ pub fn parse_rig_manifest_str(
         .get("physics")
         .map(parse_physics)
         .unwrap_or((None, None));
-    let render = parse_render_config(obj);
+    let mut render = parse_render_config(obj);
+    let setting = |key: &str| obj.get(key).or_else(|| root.get("render")?.get(key));
+    if let Some(value) = setting("reboundProfile") {
+        render.rebound_profile = serde_json::from_value(value.clone())
+            .map_err(|e| Live2DAssetError::Parse(format!("reboundProfile: {e}")))?;
+    }
+    if let Some(value) = setting("eyeLids") {
+        let lids: avatar_core::live2d::manifest::EyeLids = serde_json::from_value(value.clone())
+            .map_err(|e| Live2DAssetError::Parse(format!("eyeLids: {e}")))?;
+        if !lids.valid() {
+            return Err(Live2DAssetError::Parse("Invalid eyeLids geometry".into()));
+        }
+        render.eye_lids = Some(lids);
+    }
     let hair_hang = obj
         .get("hairHang")
         .and_then(|v| v.as_f64())
@@ -603,7 +617,8 @@ pub fn parse_rig_manifest_str(
         .and_then(|v| v.as_f64())
         .map(|n| (n as f32).clamp(10.0, 40.0))
         .unwrap_or(30.0);
-    let capabilities = detect_capabilities(&parts, bust.is_some(), head9axis.is_some());
+    let face_turn = super::head_turn::parse(&root);
+    let capabilities = detect_capabilities(&parts, bust.is_some(), head9axis.is_some() || face_turn.version == 2);
 
     Ok(RigManifest {
         model_name,
@@ -630,6 +645,7 @@ pub fn parse_rig_manifest_str(
         render,
         motions,
         yaw_limit,
+        face_turn,
         capabilities,
     })
 }

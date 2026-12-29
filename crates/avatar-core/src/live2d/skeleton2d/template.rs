@@ -69,7 +69,7 @@ pub fn generate_default_skeleton(manifest: &RigManifest) -> SkeletonRig {
     let arm_l = build_arm_rig(
         &mut b,
         manifest,
-        spine,
+        Some(spine),
         true,
         anchors.has_arm_l.then_some(anchors.arm_l_root),
         bone_r,
@@ -77,7 +77,7 @@ pub fn generate_default_skeleton(manifest: &RigManifest) -> SkeletonRig {
     let arm_r = build_arm_rig(
         &mut b,
         manifest,
-        spine,
+        Some(spine),
         false,
         anchors.has_arm_r.then_some(anchors.arm_r_root),
         bone_r,
@@ -221,8 +221,11 @@ pub fn generate_default_skeleton(manifest: &RigManifest) -> SkeletonRig {
     b.add_collider(Some(head_bone), head_center, head_h * 0.40);
     b.add_collider(Some(spine), [neck[0], chest_y], head_h * 0.52);
 
-    // 7. Automatic role-based layer binding
+    bind_arms(&mut b, manifest, Some(spine), &arm_l, &arm_r);
     for part in &manifest.parts {
+        if b.rig.layers.contains_key(&part.id) {
+            continue;
+        }
         let res = resolve_role(
             &part.id,
             &part.group,
@@ -231,43 +234,6 @@ pub fn generate_default_skeleton(manifest: &RigManifest) -> SkeletonRig {
             part.role_as.as_deref(),
         );
         let bounds = [part.bounds.x, part.bounds.y, part.bounds.w, part.bounds.h];
-
-        if matches!(res.role, PartRole::ArmLimb | PartRole::PropHand) {
-            // Multi-pose swapped arm art (`arm_*_up`, `arm_*_chest`) is already authored in its
-            // raised/chest pose; bind it to `spine` so it follows torso motion without double-rotating.
-            let is_alt_arm = crate::live2d::deformer::classify_arm_pose_part(
-                &part.id,
-                part.arm_pose.as_deref(),
-            )
-            .is_some_and(|(_, s)| s != crate::live2d::deformer::ArmPoseSlot::Down);
-            if is_alt_arm {
-                b.rig.layers.insert(part.id.clone(), LayerSkin::rigid(spine));
-                continue;
-            }
-            let arm = if res.side >= 0 { arm_l.as_ref() } else { arm_r.as_ref() };
-            if let Some(arm) = arm {
-                let skin = if arm.articulated {
-                    if is_hand_part(&part.id) || res.role == PartRole::PropHand {
-                        LayerSkin::rigid(arm.hand.unwrap_or(arm.forearm))
-                    } else if is_forearm_part(&part.id) {
-                        LayerSkin::rigid(arm.forearm)
-                    } else if is_sleeve_drape_part(&part.id) {
-                        if let Some(drape) = arm.sleeve_drape {
-                            auto_skin_for_bones(&b.rig, bounds, &[arm.upper, drape])
-                        } else {
-                            LayerSkin::rigid(arm.upper)
-                        }
-                    } else {
-                        LayerSkin::rigid(arm.upper)
-                    }
-                } else {
-                    auto_skin_for_bones(&b.rig, bounds, &[arm.upper, arm.forearm])
-                };
-                b.rig.layers.insert(part.id.clone(), skin);
-                continue;
-            }
-        }
-
         let branch: Option<&[usize]> = if is_side_ribbon_part(&part.id, res.role) {
             if res.side >= 0 { ribbon_l.as_deref() } else { ribbon_r.as_deref() }
         } else {
@@ -318,7 +284,78 @@ pub fn generate_default_skeleton(manifest: &RigManifest) -> SkeletonRig {
         b.rig.layers.insert(part.id.clone(), skin);
     }
 
+    super::bind_hand_fingers(&mut b.rig, &manifest.parts);
     b.rig
+}
+
+/// Models without author bindings need only the arm branch for hand motion.
+/// Leave hair, face and clothing under their original deformers.
+pub fn generate_arm_skeleton(manifest: &RigManifest) -> SkeletonRig {
+    let mut b = RigBuilder::new(manifest.canvas_width, manifest.canvas_height);
+    let anchors = compute_unified_anchors(manifest);
+    let radius = (b.ch * 0.005).clamp(3.0, 14.0);
+    let left = build_arm_rig(&mut b, manifest, None, true, anchors.has_arm_l.then_some(anchors.arm_l_root), radius);
+    let right = build_arm_rig(&mut b, manifest, None, false, anchors.has_arm_r.then_some(anchors.arm_r_root), radius);
+    bind_arms(&mut b, manifest, None, &left, &right);
+    super::bind_hand_fingers(&mut b.rig, &manifest.parts);
+    b.rig
+}
+
+fn bind_arms(
+    b: &mut RigBuilder,
+    manifest: &RigManifest,
+    spine: Option<usize>,
+    arm_l: &Option<ArmBones>,
+    arm_r: &Option<ArmBones>,
+) {
+    for part in &manifest.parts {
+        let res = resolve_role(
+            &part.id,
+            &part.group,
+            part.role.as_deref(),
+            part.side.as_deref(),
+            part.role_as.as_deref(),
+        );
+        let bounds = [part.bounds.x, part.bounds.y, part.bounds.w, part.bounds.h];
+
+        if matches!(res.role, PartRole::ArmLimb | PartRole::PropHand) {
+            // Multi-pose swapped arm art (`arm_*_up`, `arm_*_chest`) is already authored in its
+            // raised/chest pose; bind it to `spine` so it follows torso motion without double-rotating.
+            let is_alt_arm = crate::live2d::deformer::classify_arm_pose_part(
+                &part.id,
+                part.arm_pose.as_deref(),
+            )
+            .is_some_and(|(_, s)| s != crate::live2d::deformer::ArmPoseSlot::Down);
+            if is_alt_arm {
+                if let Some(spine) = spine {
+                    b.rig.layers.insert(part.id.clone(), LayerSkin::rigid(spine));
+                }
+                continue;
+            }
+            let arm = if res.side >= 0 { arm_l.as_ref() } else { arm_r.as_ref() };
+            if let Some(arm) = arm {
+                let skin = if is_hand_part(&part.id) || res.role == PartRole::PropHand {
+                    LayerSkin::rigid(arm.hand.unwrap_or(arm.forearm))
+                } else if arm.articulated {
+                    if is_forearm_part(&part.id) {
+                        LayerSkin::rigid(arm.forearm)
+                    } else if is_sleeve_drape_part(&part.id) {
+                        if let Some(drape) = arm.sleeve_drape {
+                            auto_skin_for_bones(&b.rig, bounds, &[arm.upper, drape])
+                        } else {
+                            LayerSkin::rigid(arm.upper)
+                        }
+                    } else {
+                        LayerSkin::rigid(arm.upper)
+                    }
+                } else {
+                    auto_skin_for_bones(&b.rig, bounds, &[arm.upper, arm.forearm, arm.hand.unwrap_or(arm.forearm)])
+                };
+                b.rig.layers.insert(part.id.clone(), skin);
+                continue;
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -354,6 +391,7 @@ mod tests {
             drape: None,
             follow_body: 0.0,
             hair_mode: None,
+            turn: Default::default(),
             swing: None,
             arm_pose: None,
             wrist_anchor: None,
@@ -406,6 +444,7 @@ mod tests {
             render: Default::default(),
             motions: Vec::new(),
             yaw_limit: 30.0,
+            face_turn: Default::default(),
             capabilities: Default::default(),
         };
         manifest.parts[6].visible = false;
@@ -463,6 +502,7 @@ mod tests {
             render: Default::default(),
             motions: Vec::new(),
             yaw_limit: 30.0,
+            face_turn: Default::default(),
             capabilities: Default::default(),
         };
         let mut rig = generate_default_skeleton(&manifest);

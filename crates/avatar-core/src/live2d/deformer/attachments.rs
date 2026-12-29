@@ -103,6 +103,14 @@ impl Live2DDeformState {
                         gy,
                     );
                     let part = &mut self.parts[idx];
+                    if part.meta.turn.strand.is_some() {
+                        let root = sample_grid(&part.grid,&part.deformed_positions,gx,gy);
+                        for xy in part.deformed_positions.chunks_exact_mut(2) {
+                            xy[0] += target[0]-root[0];
+                            xy[1] += target[1]-root[1];
+                        }
+                        continue;
+                    }
                     deform_pendant_rest_in_place(
                         &part.base_positions,
                         &mut part.deformed_positions,

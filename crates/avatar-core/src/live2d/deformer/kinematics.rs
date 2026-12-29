@@ -17,6 +17,9 @@ use crate::live2d::{
 #[derive(Debug, Clone)]
 pub struct FrameKinematics {
     pub turn_on: bool,
+    pub surface: Option<crate::live2d::head_turn::Surface>,
+    pub depth: Option<f32>,
+    pub eye_depth: Option<f32>,
     pub time_secs: f32,
     pub ax: f32,
     pub ay: f32,
@@ -196,6 +199,9 @@ impl FrameKinematics {
 
         let mut kin = Self {
             turn_on,
+            surface: None,
+            depth: None,
+            eye_depth: manifest.face_turn.eye_depth,
             time_secs,
             ax,
             ay,
@@ -314,7 +320,17 @@ impl FrameKinematics {
         kin.live_head_x = lhx;
         kin.live_head_y = lhy;
 
-        let total_head_roll = kin.body_roll_at_head + az_rad * 0.78;
+        let mut total_head_roll = kin.body_roll_at_head + az_rad * 0.78;
+        let face = &manifest.face_turn;
+        if turn_on && face.version == 2 {
+            let [yaw,pitch,roll] = face.world(p).degrees();
+            let center = [head_base_x, head_base_y-simple_span];
+            let radius = [simple_span*1.2,simple_span*1.5];
+            kin.surface = Some(crate::live2d::head_turn::Surface::new(
+                face, center, radius, [yaw*hr.x,pitch*hr.y,roll*hr.z],
+            ));
+            total_head_roll = (roll*hr.z).to_radians();
+        }
         let (shr, chr) = total_head_roll.sin_cos();
         kin.cos_head_roll = chr;
         kin.sin_head_roll = shr;
@@ -544,7 +560,10 @@ impl FrameKinematics {
 
     #[inline]
     pub fn apply_head_transform(&self, x: f32, y: f32, role: PartRole) -> [f32; 2] {
-        let depth = simple_head_layer_depth(role);
+        let depth = self.depth.unwrap_or_else(|| simple_head_layer_depth(role));
+        if let Some(surface) = self.surface {
+            return self.place(surface.project([x,y],depth,None));
+        }
         let proj = project_simple_head_point(
             x,
             y,
@@ -556,6 +575,20 @@ impl FrameKinematics {
             self.simple_pitch,
             depth,
         );
+        self.place(proj)
+    }
+
+    /// Base layers in the same frame, before the authored deformer residual.
+    pub fn compare_head_bases(&self, point: [f32; 2], role: PartRole) -> [[f32; 2]; 2] {
+        let mut legacy = self.clone();
+        legacy.surface = None;
+        [
+            legacy.apply_head_transform(point[0],point[1],role),
+            self.apply_head_transform(point[0],point[1],role),
+        ]
+    }
+
+    fn place(&self, proj: [f32; 2]) -> [f32; 2] {
         let rx = proj[0] - self.head_base_x;
         let ry = proj[1] - self.head_base_y;
         [
@@ -569,6 +602,10 @@ impl FrameKinematics {
     #[inline]
     pub(super) fn apply_eye_transform(&self, x: f32, y: f32, is_left: bool) -> [f32; 2] {
         let [ex, ey] = self.eye_centers[if is_left { 0 } else { 1 }];
+        if let Some(surface) = self.surface {
+            let depth = self.eye_depth.unwrap_or_else(|| simple_head_layer_depth(PartRole::EyeSclera));
+            return self.place(surface.project([x,y],depth,Some([ex,ey])));
+        }
         let [cx, cy] = self.apply_head_transform(ex, ey, PartRole::EyeSclera);
         let dx = (x - ex) * self.simple_cos_yaw;
         let dy = y - ey;
@@ -579,6 +616,15 @@ impl FrameKinematics {
     }
 
     #[inline]
+    pub fn strand_root(&self, anchor: [f32; 2], tangent: [f32; 2]) -> ([f32; 2], f32) {
+        let [dx,dy] = tangent;
+        let length = dx.hypot(dy);
+        let position = self.apply_head_transform(anchor[0],anchor[1],PartRole::HairSide);
+        let end = self.apply_head_transform(anchor[0]+dx/length,anchor[1]+dy/length,PartRole::HairSide);
+        let angle = (end[1]-position[1]).atan2(end[0]-position[0])-dy.atan2(dx);
+        (position,angle)
+    }
+
     pub fn relax_hair(&self, x: f32, y: f32, rest_y: f32) -> [f32; 2] {
         if self.hang_span <= 0.0 {
             return [x, y];

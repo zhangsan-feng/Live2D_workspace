@@ -11,6 +11,8 @@ pub struct Live2DRuntimeDriver {
     slot: SharedLive2DRigHandle,
     synced_revision: u64,
     physics: Live2DPhysicsEngine,
+    profile: avatar_physics::live2d::rebound::ReboundProfile,
+    last_time: Option<f32>,
     rebound: crate::rebound::PoseRebound,
     bone_physics: avatar_physics::bones2d::BonePhysics,
     skeleton_physics: avatar_physics::skeleton2d::SkeletonPhysics,
@@ -19,6 +21,7 @@ pub struct Live2DRuntimeDriver {
     driven_skeleton_pose: avatar_core::live2d::skeleton2d::SkeletonPose,
     projected_skeleton_pose: avatar_core::live2d::skeleton2d::SkeletonPose,
     motion_player: Live2DMotionPlayer,
+    face_turn: avatar_core::live2d::head_turn::FaceTurn,
     yaw_limit: f32,
     smooth_ptr_x: f32,
     smooth_ptr_y: f32,
@@ -37,6 +40,8 @@ impl Live2DRuntimeDriver {
             slot,
             synced_revision: 0,
             physics: Live2DPhysicsEngine::new(),
+            profile: Default::default(),
+            last_time: None,
             rebound: Default::default(),
             bone_physics: Default::default(),
             skeleton_physics: Default::default(),
@@ -46,6 +51,7 @@ impl Live2DRuntimeDriver {
             projected_skeleton_pose: Vec::new(),
             motion_player: Live2DMotionPlayer::new(studio_motion_clips()),
             last_request: 0,
+            face_turn: Default::default(),
             yaw_limit: 30.0,
             smooth_ptr_x: 0.0,
             smooth_ptr_y: 0.0,
@@ -77,14 +83,22 @@ impl Live2DRuntimeDriver {
         if let Some(meta) = &guard.runtime_meta {
             self.physics
                 .set_chains(meta.physics.as_deref(), meta.physics_fps);
+            self.physics.set_strand_geometry(meta.strand_geometry.clone());
             self.physics.set_hair_tuning(meta.hair_physics);
             self.physics.set_head_range(meta.head_range);
+            self.profile = meta.rebound_profile;
+            self.motion_player = Live2DMotionPlayer::studio_with_rig(&meta.motions);
             self.yaw_limit = meta.yaw_limit;
+            self.face_turn = meta.face_turn.clone();
             self.motion_player.select_clip(0, None);
             self.last_motion_idx = self.motion_player.active_index();
         } else {
             self.physics.set_chains(None, None);
+            self.physics.set_strand_geometry(None);
+            self.profile = Default::default();
+            self.motion_player = Live2DMotionPlayer::new(studio_motion_clips());
             self.yaw_limit = 30.0;
+            self.face_turn = Default::default();
             self.motion_player.select_clip(0, None);
             self.last_motion_idx = 0;
         }
@@ -94,7 +108,16 @@ impl Live2DRuntimeDriver {
         self.sync_from_slot();
 
         let dt = dt_secs.clamp(0.0, 0.1);
+        let jumped = self
+            .last_time
+            .is_some_and(|last| last != scene.live2d.elapsed_sec)
+            || dt_secs > 0.2;
+        if jumped {
+            self.physics.reset();
+            self.rebound.reset();
+        }
         scene.live2d.elapsed_sec += dt;
+        self.last_time = Some(scene.live2d.elapsed_sec);
         let t = scene.live2d.elapsed_sec;
 
         // Sync motion selection & playback speed from UI state.
@@ -108,17 +131,19 @@ impl Live2DRuntimeDriver {
         }
         let changed_mode = mode != self.last_mode;
         if changed_mode {
+            self.physics.reset();
             self.rebound.reset();
             self.pose = Default::default();
             self.last_mode = mode;
         }
-        if mode == Live2DTrackingMode::Demo
+        let new_motion = mode == Live2DTrackingMode::Demo
             && (changed_mode
                 || scene.live2d.active_motion_index != self.last_motion_idx
-                || self.last_request != scene.live2d.motion_request)
-        {
+                || self.last_request != scene.live2d.motion_request);
+        if new_motion {
             self.last_request = scene.live2d.motion_request;
             self.rebound.reset();
+            self.physics.reset();
             let idx = scene.live2d.active_motion_index;
             self.motion_player
                 .select_clip(idx, Some(&scene.live2d.params));
@@ -128,6 +153,7 @@ impl Live2DRuntimeDriver {
         self.motion_player.set_playing(scene.live2d.motion_playing);
 
         let mut next = scene.live2d.manual_params.clone();
+        let mut reset_layers = jumped || changed_mode || new_motion;
         let mut pointer_target = None;
         let allow_auto_blink;
 
@@ -268,11 +294,17 @@ impl Live2DRuntimeDriver {
                         next.set("ParamWristR", 0.25);
                     }
                 }
-                allow_auto_blink = true;
+                allow_auto_blink = [true; 2];
             }
             Live2DTrackingMode::Demo => {
                 let base = Live2DParams::default();
+                let previous = self.motion_player.elapsed_seconds();
                 next = self.motion_player.step(if paused { 0. } else { dt }, &base);
+                if self.motion_player.elapsed_seconds() < previous {
+                    self.rebound.reset();
+                    self.physics.on_motion_loop();
+                    reset_layers = true;
+                }
                 scene.live2d.motion_clock = [
                     self.motion_player.elapsed_seconds(),
                     self.motion_player.active_clip().duration,
@@ -289,18 +321,19 @@ impl Live2DRuntimeDriver {
                         next.set(pid, scene.live2d.manual_params.get(pid));
                     }
                 }
-                allow_auto_blink = !self.motion_player.is_playing();
+                allow_auto_blink = self.motion_player.controlled_eyes().map(|owned| !owned);
             }
             Live2DTrackingMode::Pose => {
-                allow_auto_blink = self.pose.step(
+                let allowed = self.pose.step(
                     &scene.live2d.input,
                     scene.live2d.tracking_settings,
                     dt,
                     &mut next,
                 );
+                allow_auto_blink = [allowed; 2];
             }
             Live2DTrackingMode::Manual => {
-                allow_auto_blink = false;
+                allow_auto_blink = [false; 2];
             }
         }
 
@@ -313,6 +346,7 @@ impl Live2DRuntimeDriver {
 
         // Hair, skeleton and renderer consume a single simulated pose.
         if simulate {
+            self.rebound.set_profile(self.profile);
             self.rebound.apply(
                 &mut next,
                 &phys_cfg,
@@ -320,6 +354,11 @@ impl Live2DRuntimeDriver {
                 pointer_target,
             );
         }
+        if self.face_turn.camera_input {
+            self.face_turn.camera_to_neck(&mut next);
+        }
+        next.reset_layers = reset_layers;
+        self.physics.set_head_turn(scene.live2d.head9axis_enabled);
         self.physics
             .update(dt, &mut next, &phys_cfg, allow_auto_blink);
 

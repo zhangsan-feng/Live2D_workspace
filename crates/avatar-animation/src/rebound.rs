@@ -66,6 +66,12 @@ impl PoseRebound {
         *self = Self::default();
     }
 
+    pub fn set_profile(&mut self, profile: avatar_physics::live2d::rebound::ReboundProfile) {
+        self.head.set_profile(profile);
+        self.body.set_profile(profile);
+        self.limbs.set_profile(profile);
+    }
+
     pub fn apply(
         &mut self,
         params: &mut Live2DParams,

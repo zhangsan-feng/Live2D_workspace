@@ -1,4 +1,4 @@
-//! Hybrid 2D-rest / 3D-active hand attachment:
+//! Optional hybrid hand attachment when ParamHand3DEnabled is active.
 //! - Relaxed hanging rest pose (`gesture == 0`, arm lowered, wrist neutral): stays 100% original
 //!   2D illustration artwork so idle visuals match the character's hand-painted art pixel-for-pixel.
 //! - Active motion / gestures (arm lifting, waving, non-zero hand gesture, or wrist twist):
@@ -18,7 +18,7 @@ fn smoothstep01(x: f32) -> f32 {
 }
 
 impl Live2DDeformState {
-    pub(super) fn emit_hand3d_placements(
+    pub(in crate::live2d::deformer) fn emit_hand3d_placements(
         &mut self,
         rig: &SkeletonRig,
         pose: &SkeletonPose,
@@ -27,7 +27,11 @@ impl Live2DDeformState {
         let body_shift = self.last_anchor_frames.body_shift;
         let dt = self.last_eval_dt.clamp(1.0 / 240.0, 0.05);
         out.hand3d = [None, None];
-        out.arm_shadow = Default::default();
+        if !self.hand3d_enabled {
+            self.hand3d_blend = [0.0; 2];
+            return;
+        }
+
 
         for (side_idx, side) in [(0usize, Hand3DSide::Right), (1usize, Hand3DSide::Left)] {
             let Some((hand_bone, root)) = self.shared_skin_cache.bone_hand_sides[side_idx] else {
@@ -88,16 +92,10 @@ impl Live2DDeformState {
             // or for gestures lacking 2D sprites (e.g. `5 = chest heart`).
             let (gesture, arm_lift, wrist_twist) = self.last_hand_drive[side_idx];
             let req_g = gesture.round().clamp(0.0, 5.0) as u8;
-            let has_2d_gestures = if side_idx == 0 {
-                self.manifest.capabilities.hand_gestures_r
-            } else {
-                self.manifest.capabilities.hand_gestures_l
-            };
-            let has_matching_2d = has_2d_gestures
-                && self
-                    .hand_parts
-                    .iter()
-                    .any(|&(_, is_l, g)| usize::from(is_l) == side_idx && g == req_g);
+            let has_matching_2d = self.manifest.parts.iter().any(|part| {
+                crate::live2d::motion::classify_hand_part(&part.id)
+                    .is_some_and(|(left, g)| usize::from(left) == side_idx && g == req_g)
+            });
             if has_matching_2d && swap_wrist.is_none() {
                 self.hand3d_blend[side_idx] = 0.0;
                 continue;
@@ -228,51 +226,6 @@ impl Live2DDeformState {
             });
         }
 
-        // Populate dynamic 2.5D forearm-over-upper-arm depth shadows when forearms lift forward.
-        let cache = &self.shared_skin_cache;
-        let mut active_shadow_roots = [None::<usize>; 2];
-        for side_idx in 0..2 {
-            let Some((_, root)) = cache.bone_hand_sides[side_idx] else {
-                continue;
-            };
-            let Some(lower) = cache.bone_arm_forearms.get(root).copied().flatten() else {
-                continue;
-            };
-            let upper_z = pose.get(root).and_then(|b| b.projection).map_or(0.0, |p| p.depth);
-            let lower_z = pose.get(lower).and_then(|b| b.projection).map_or(0.0, |p| p.depth);
-            let dz = (lower_z - upper_z).max(0.0);
-            let t = smoothstep01((dz - 14.0) / 75.0);
-            if t > 0.02 {
-                let side_sign = if side_idx == 0 { 1.0f32 } else { -1.0f32 };
-                out.arm_shadow.alpha[side_idx] = 0.22 * t;
-                out.arm_shadow.offset[side_idx] = [side_sign * (3.0 + 5.0 * t), 5.0 + 7.0 * t];
-                active_shadow_roots[side_idx] = Some(root);
-            }
-        }
-        if active_shadow_roots.iter().any(Option::is_some) {
-            for d in &mut out.draw_items {
-                let Some(seg) = cache.part_arm_segment.get(d.part_index).copied() else {
-                    continue;
-                };
-                match seg {
-                    super::ArmSegmentKind::Upper { root, .. } => {
-                        if active_shadow_roots[0] == Some(root) {
-                            d.arm_shadow_role = 1;
-                        } else if active_shadow_roots[1] == Some(root) {
-                            d.arm_shadow_role = 2;
-                        }
-                    }
-                    super::ArmSegmentKind::Forearm { root, .. } => {
-                        if active_shadow_roots[0] == Some(root) {
-                            d.arm_shadow_role = 3;
-                        } else if active_shadow_roots[1] == Some(root) {
-                            d.arm_shadow_role = 4;
-                        }
-                    }
-                    super::ArmSegmentKind::None => {}
-                }
-            }
-        }
     }
 }
 
@@ -314,6 +267,7 @@ mod tests {
             drape: None,
             follow_body: 0.0,
             hair_mode: None,
+            turn: Default::default(),
             swing: None,
             arm_pose: None,
             wrist_anchor: None,
@@ -353,6 +307,7 @@ mod tests {
             render: Default::default(),
             motions: Vec::new(),
             yaw_limit: 30.0,
+            face_turn: Default::default(),
             capabilities: Default::default(),
         };
 
@@ -374,6 +329,13 @@ mod tests {
         active.set("ParamArmR", 0.65);
         active.set("ParamHandLGesture", 4.0);
         for i in 1..=25 {
+            deform.evaluate(&active, i as f32 / 60.0, true, &[], &mut frame);
+            deform.apply_shared_skeleton(&skel, &pose, &mut frame);
+        }
+        assert!(frame.hand3d.iter().all(Option::is_none));
+        assert!(frame.draw_items.iter().all(|d| d.v_clip[1] >= 0.0));
+        active.set("ParamHand3DEnabled", 1.0);
+        for i in 26..=50 {
             deform.evaluate(&active, i as f32 / 60.0, true, &[], &mut frame);
             deform.apply_shared_skeleton(&skel, &pose, &mut frame);
         }
@@ -430,6 +392,7 @@ mod tests {
             render: Default::default(),
             motions: Vec::new(),
             yaw_limit: 30.0,
+            face_turn: Default::default(),
             capabilities: Default::default(),
         };
         manifest.capabilities.hand_gestures_r = true;
@@ -446,6 +409,7 @@ mod tests {
 
         // Peace gesture (4) has a native 2D `hand_R_peace` sprite -> uses 2D, no 3D override.
         let mut peace = Live2DParams::default();
+        peace.set("ParamHand3DEnabled", 1.0);
         peace.set("ParamArmR", 0.8);
         peace.set("ParamHandRGesture", 4.0);
         for i in 1..=15 {
@@ -458,6 +422,7 @@ mod tests {
         // Chest heart (5) has NO 2D sprite -> smoothly falls back to 3D heart hand.
         let mut heart = Live2DParams::default();
         heart.set("ParamChestHeart", 1.0);
+        heart.set("ParamHand3DEnabled", 1.0);
         for i in 16..=35 {
             deform.evaluate(&heart, i as f32 / 60.0, true, &[], &mut frame);
             deform.apply_shared_skeleton(&skel, &pose, &mut frame);

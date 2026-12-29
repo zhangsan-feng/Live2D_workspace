@@ -23,7 +23,7 @@ pub fn is_alt_hand_id(id: &str) -> bool {
         .strip_prefix("L_")
         .or_else(|| rest.strip_prefix("R_"));
     let Some(tail) = rest else { return false };
-    for gesture in ["open", "point", "fist", "peace"] {
+    for gesture in ["open", "point", "fist", "peace", "heart"] {
         if tail == gesture {
             return true;
         }
@@ -52,6 +52,12 @@ pub fn parse_physics(raw: &Value) -> (Option<Vec<PhysicsChainSpec>>, Option<f32>
     for raw_c in chains_arr {
         let Some(co) = raw_c.as_object() else { continue };
         let Some(id) = co.get("id").and_then(|v| v.as_str()) else { continue };
+        if co.get("solver").or_else(|| obj.get("solver")).and_then(Value::as_str) == Some("pendulum2d") {
+            if let Some(chain) = super::strand::parse(raw_c, id) {
+                chains.push(chain);
+            }
+            continue;
+        }
         let nodes: Vec<PhysicsNode> = co
             .get("nodes")
             .and_then(|v| v.as_array())
@@ -129,6 +135,7 @@ pub fn parse_physics(raw: &Value) -> (Option<Vec<PhysicsChainSpec>>, Option<f32>
             _ => PhysicsIntensity::None,
         };
         chains.push(PhysicsChainSpec {
+            strand: None,
             id: id.to_owned(),
             nodes,
             angle: parse_terms("angle"),

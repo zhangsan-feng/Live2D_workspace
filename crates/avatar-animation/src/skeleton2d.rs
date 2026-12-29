@@ -26,11 +26,11 @@ pub fn evaluate_driven_pose(
     for (i, bone) in rig.bones.iter().enumerate() {
         let base = authored[i].angle - bone.parent.map_or(0.0, |p| authored[p].angle);
         let (delta, tr, sc) = if let Some(d) = &bone.driver {
-            let v = params.get(&d.param);
+            let v = driver_value(bone, d, params);
             let dt = d.eval_translation(v);
             let ds = d.eval_scale(v);
             (
-                d.eval(v),
+                d.eval(v) + finger_spread(rig, bone, params),
                 add(bone.translation, dt),
                 [bone.scale[0] * ds[0], bone.scale[1] * ds[1]],
             )

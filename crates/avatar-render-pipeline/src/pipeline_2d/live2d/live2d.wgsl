@@ -212,8 +212,13 @@ fn fs_normal(in: VsOut) -> @location(0) vec4<f32> {
         }
 
         if (blush > 0.001) {
-            let blush_col = vec3<f32>(1.0, 0.42, 0.52);
-            straight = mix(straight, blush_col, clamp(blush * 0.28, 0.0, 0.45));
+            // Localize procedural fallback blush to two soft cheek ovals beneath
+            // the eyes so forehead, nose bridge, and chin never flush solid pink.
+            let dl = (in.uv - vec2<f32>(0.26, 0.68)) / vec2<f32>(0.13, 0.075);
+            let dr = (in.uv - vec2<f32>(0.74, 0.68)) / vec2<f32>(0.13, 0.075);
+            let cheek_mask = max(exp(-dot(dl, dl) * 1.8), exp(-dot(dr, dr) * 1.8));
+            let blush_col = vec3<f32>(1.0, 0.46, 0.54);
+            straight = mix(straight, blush_col, clamp(blush * cheek_mask * 0.34, 0.0, 0.42));
         }
 
         rgb = straight * out_a;

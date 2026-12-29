@@ -2,11 +2,9 @@
 use std::sync::Arc;
 
 use avatar_asset::live2d::LoadedLive2DRig;
-use avatar_core::{
-    live2d::{
-        motion::studio_motion_clips,
-        skeleton2d::{SkeletonRig, generate_default_skeleton},
-    },
+use avatar_core::live2d::{
+    motion::studio_motion_clips,
+    skeleton2d::{SkeletonRig, generate_default_skeleton},
 };
 
 /// Small selection snapshot; no mesh, texture, history or per-frame data.
@@ -104,7 +102,14 @@ impl Live2DUiMeta {
             })
             .collect();
 
-        let motions = Self::default().motions;
+        let player = avatar_core::Live2DMotionPlayer::studio_with_rig(&rig.manifest.motions);
+        let motions = player
+            .clips()
+            .iter()
+            .map(|clip| Live2DMotionInfo {
+                name_zh: clip.name_zh.clone(),
+            })
+            .collect();
         let default_skeleton = Arc::new(generate_default_skeleton(&rig.manifest));
 
         Self {

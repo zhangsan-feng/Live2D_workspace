@@ -1,10 +1,12 @@
 //! Live2D Physics3 simulation: coupled multi-stage pendulums, bust springs, breath, and blink.
 
+mod blink;
 pub mod chains;
 pub mod engine;
+pub mod strand2d;
 pub mod rebound;
 
-pub use chains::{default_physics_chains, MultiPendulumChain};
+pub use chains::{MultiPendulumChain, default_physics_chains};
 pub use engine::Live2DPhysicsEngine;
 
 #[cfg(test)]
@@ -20,13 +22,13 @@ mod tests {
         let cfg = Live2DPhysicsConfig::default();
 
         // Prime initial snapshot
-        engine.update(1.0 / 60.0, &mut params, &cfg, false);
+        engine.update(1.0 / 60.0, &mut params, &cfg, [false; 2]);
         // Sudden head yaw impulse
         params.set("ParamAngleX", 25.0);
         params.set("ParamAngleZ", 12.0);
-        engine.update(1.0 / 60.0, &mut params, &cfg, false);
+        engine.update(1.0 / 60.0, &mut params, &cfg, [false; 2]);
         for _ in 0..8 {
-            engine.update(1.0 / 60.0, &mut params, &cfg, false);
+            engine.update(1.0 / 60.0, &mut params, &cfg, [false; 2]);
         }
         assert!(
             params.get("ParamHairSide2").abs() > 0.01,
@@ -45,14 +47,14 @@ mod tests {
             ..Default::default()
         };
         for _ in 0..600 {
-            engine.update(1.0 / 60.0, &mut params, &cfg, false);
+            engine.update(1.0 / 60.0, &mut params, &cfg, [false; 2]);
             for name in ["ParamSkirtSway", "ParamSkirtSway2", "ParamHairSide2"] {
                 assert!(params.get(name).abs() < 1e-5, "idle {name} is drifting");
             }
         }
         params.set("ParamBodyAngleZ", 12.0);
         for _ in 0..8 {
-            engine.update(1.0 / 60.0, &mut params, &cfg, false);
+            engine.update(1.0 / 60.0, &mut params, &cfg, [false; 2]);
         }
         assert!(params.get("ParamSkirtSway").abs() > 0.01);
     }
@@ -62,12 +64,30 @@ mod tests {
         let mut engine = Live2DPhysicsEngine::new();
         let mut params = Live2DParams::default();
         let cfg = Live2DPhysicsConfig::default();
-        engine.update(0.05, &mut params, &cfg, true);
+        engine.update(0.05, &mut params, &cfg, [true; 2]);
         let b1 = params.get("ParamBreath");
         params.set("ParamBodyPosY", 0.6);
-        engine.update(0.05, &mut params, &cfg, true);
+        engine.update(0.05, &mut params, &cfg, [true; 2]);
         let b2 = params.get("ParamBreath");
         assert!((b1 - b2).abs() > 0.001);
         assert!(params.get("ParamBustY").is_finite());
+    }
+
+    #[test]
+    fn blink_respects_expression_limit() {
+        let mut physics = Live2DPhysicsEngine::new();
+        let config = Live2DPhysicsConfig::default();
+        let mut closed = false;
+        let mut recovered = false;
+        for _ in 0..400 {
+            let mut params = Live2DParams::default();
+            params.set("ParamEyeLOpen", 0.45);
+            physics.update(0.01, &mut params, &config, [true, false]);
+            let open = params.get("ParamEyeLOpen");
+            assert!(open <= 0.45);
+            closed |= open < 0.01;
+            recovered |= closed && open == 0.45;
+        }
+        assert!(recovered);
     }
 }

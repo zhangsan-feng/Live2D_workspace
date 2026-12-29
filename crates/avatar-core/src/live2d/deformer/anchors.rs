@@ -447,7 +447,19 @@ pub fn compute_unified_anchors(manifest: &RigManifest) -> UnifiedAnchors {
         eye_gaze_scale_x,
         eye_gaze_scale_y,
         eye_blink_scale,
-        has_dedicated_blush: by_id.contains_key("blush_L") || by_id.contains_key("blush_R"),
+        has_dedicated_blush: by_id.contains_key("blush_L")
+            || by_id.contains_key("blush_R")
+            || manifest.parts.iter().any(|p| {
+                resolve_role(
+                    &p.id,
+                    &p.group,
+                    p.role.as_deref(),
+                    p.side.as_deref(),
+                    p.role_as.as_deref(),
+                )
+                .role
+                    == PartRole::Blush
+            }),
         has_independent_pupils_l: has_ind_pupil_l,
         has_independent_pupils_r: has_ind_pupil_r,
         face_base_bounds: by_id.get("face_base").map(|p| p.bounds),

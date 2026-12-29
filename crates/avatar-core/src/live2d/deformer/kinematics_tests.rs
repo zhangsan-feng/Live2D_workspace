@@ -31,6 +31,7 @@ fn fixture(collar_top: Option<f32>) -> RigManifest {
         },
         motions: Vec::new(),
         yaw_limit: 30.0,
+        face_turn: Default::default(),
         capabilities: Default::default(),
     }
 }
@@ -159,6 +160,7 @@ fn ahoge_pins_root_collar_and_sways_upper_arch() {
         drape: None,
         follow_body: 0.0,
         hair_mode: None,
+        turn: Default::default(),
         swing: None,
         arm_pose: None,
         wrist_anchor: None,
@@ -218,4 +220,51 @@ fn ahoge_pins_root_collar_and_sways_upper_arch() {
     let apex_pos = frame_pos.vertices[3].position;
     let apex_neg = frame_neg.vertices[3].position;
     assert!(apex_pos[0] > apex_neg[0] + 15.0);
+}
+
+#[test]
+fn socket_projection_shares_geometry_and_foreshortens_far_eye() {
+    let mut rig = fixture(None);
+    rig.face_turn.version = 2;
+    let anchors = compute_unified_anchors(&rig);
+    let mut p = Live2DParams::default();
+    p.set("ParamBreath",0.);
+    for yaw in [-28.,0.,28.] {
+        p.set("ParamAngleX",yaw);
+        let kin = FrameKinematics::prepare(&p,&rig,&anchors,0.,true,false,false);
+        let widths = [true,false].map(|left| {
+            let [x,y] = if left { rig.eye_l_center } else { rig.eye_r_center };
+            let a = kin.apply_eye_transform(x-20.,y,left);
+            let b = kin.apply_eye_transform(x+20.,y,left);
+            (a[0]-b[0]).hypot(a[1]-b[1])
+        });
+        if yaw==0. {
+            assert!((widths[0]-40.).abs()<0.001 && (widths[1]-40.).abs()<0.001);
+        } else {
+            assert!((widths[1]-widths[0])*yaw>0.);
+        }
+        println!("yaw {yaw} eye widths {widths:?}");
+    }
+    rig.face_turn.perspective = 0.;
+    let kin = FrameKinematics::prepare(&p,&rig,&anchors,0.,true,false,false);
+    let [x,y] = rig.eye_l_center;
+    let a = kin.apply_eye_transform(x-20.,y,true);
+    let b = kin.apply_eye_transform(x+20.,y,true);
+    assert!(a[0].is_finite() && a[0]<b[0]);
+}
+
+#[test]
+fn base_delta_migration_preserves_authored_result() {
+    use crate::live2d::head_turn::migrate_residual;
+    let mut rig = fixture(None);
+    let anchors = compute_unified_anchors(&rig);
+    let mut p = Live2DParams::default();
+    p.apply_patch(&[("ParamAngleX",23.),("ParamAngleY",-14.)]);
+    let old = FrameKinematics::prepare(&p,&rig,&anchors,0.,true,false,false);
+    rig.face_turn.version = 2;
+    let new = FrameKinematics::prepare(&p,&rig,&anchors,0.,true,false,false);
+    let a = old.apply_head_transform(650.,278.,PartRole::CatEar);
+    let b = new.apply_head_transform(650.,278.,PartRole::CatEar);
+    let d = migrate_residual([4.,-6.],a,b);
+    near([a[0]+4.,a[1]-6.],[b[0]+d[0],b[1]+d[1]]);
 }

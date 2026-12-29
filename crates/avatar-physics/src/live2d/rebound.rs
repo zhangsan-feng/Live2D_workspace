@@ -1,5 +1,15 @@
 //! Damped response for continuous pose channels, with one independent state per axis.
 
+pub use avatar_core::live2d::manifest::ReboundProfile;
+
+pub fn spring_coefficients(freq_hz: f32, damping_ratio: f32) -> (f32, f32) {
+    let omega = std::f32::consts::TAU * freq_hz;
+    (
+        damping_ratio * omega,
+        omega * (1. - damping_ratio.powi(2)).sqrt(),
+    )
+}
+
 #[derive(Clone, Copy)]
 pub enum Response {
     Head,
@@ -8,6 +18,7 @@ pub enum Response {
 }
 
 pub struct PoseSpring<const N: usize> {
+    profile: ReboundProfile,
     positions: Option<[f32; N]>,
     velocity: [f32; N],
 }
@@ -15,6 +26,7 @@ pub struct PoseSpring<const N: usize> {
 impl<const N: usize> Default for PoseSpring<N> {
     fn default() -> Self {
         Self {
+            profile: Default::default(),
             positions: None,
             velocity: [0.; N],
         }
@@ -24,6 +36,13 @@ impl<const N: usize> Default for PoseSpring<N> {
 impl<const N: usize> PoseSpring<N> {
     pub fn seed(&mut self, values: [f32; N]) {
         self.positions.get_or_insert(values);
+    }
+
+    pub fn set_profile(&mut self, profile: ReboundProfile) {
+        if self.profile != profile {
+            self.reset();
+            self.profile = profile;
+        }
     }
 
     pub fn reset(&mut self) {
@@ -57,10 +76,13 @@ impl<const N: usize> PoseSpring<N> {
             return target;
         }
         // Decay per second and damped angular frequency in radians per second.
-        let (decay, frequency): (f32, f32) = match response {
-            Response::Head => (5.6, 15.5),
-            Response::Torso => (5.1, 12.5),
-            Response::Limbs => (9., 24.),
+        let (decay, frequency): (f32, f32) = match (self.profile, response) {
+            (ReboundProfile::Responsive, Response::Head) => spring_coefficients(4.5, 0.75),
+            (ReboundProfile::Responsive, Response::Torso) => spring_coefficients(3.6, 0.8),
+            (ReboundProfile::Responsive, Response::Limbs) => spring_coefficients(5.5, 0.78),
+            (_, Response::Head) => (5.6, 15.5),
+            (_, Response::Torso) => (5.1, 12.5),
+            (_, Response::Limbs) => (9., 24.),
         };
 
         let envelope = (-decay * dt).exp();
@@ -83,6 +105,24 @@ impl<const N: usize> PoseSpring<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn responsive_release() {
+        let mut spring = PoseSpring::default();
+        spring.set_profile(ReboundProfile::Responsive);
+        spring.seed([20.]);
+        let mut peak = 0_f32;
+        let mut settled = 0;
+        for ms in 1..=1000 {
+            let x = spring.step([0.], 0.001, [30.], Response::Head)[0];
+            peak = peak.max(-x);
+            if x.abs() > 0.4 {
+                settled = ms + 1;
+            }
+        }
+        println!("overshoot={peak} settling={settled}ms");
+        assert!((0.3..=0.9).contains(&peak) && settled <= 250);
+    }
 
     fn sample_step(spring: &mut PoseSpring<3>, target: [f32; 3], dt: f32) -> [f32; 3] {
         spring.step(target, dt, [30.; 3], Response::Head)

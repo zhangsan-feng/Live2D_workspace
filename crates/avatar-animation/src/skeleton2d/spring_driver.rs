@@ -62,6 +62,7 @@ pub struct SkeletonDriverRuntime {
     pose_filtered: bool,
     rig: Arc<SkeletonRig>,
     states: Vec<SecondOrderState>,
+    finger_fans: Vec<SecondOrderState>,
 }
 
 impl SkeletonDriverRuntime {
@@ -71,6 +72,7 @@ impl SkeletonDriverRuntime {
 
     pub fn reset(&mut self) {
         self.states.clear();
+        self.finger_fans.clear();
     }
 
     /// Evaluates driven bone transforms with per-bone second-order spring dynamics.
@@ -94,6 +96,7 @@ impl SkeletonDriverRuntime {
         if !Arc::ptr_eq(&self.rig, rig) || self.states.len() != n {
             self.rig = rig.clone();
             self.states = vec![SecondOrderState::default(); n];
+            self.finger_fans = vec![SecondOrderState::default(); n];
         }
 
         let mut angles = [0.0f32; MAX_TREE_BONES];
@@ -105,7 +108,7 @@ impl SkeletonDriverRuntime {
             let mut tr = bone.translation;
             let mut sc = bone.scale;
             let delta = if let Some(driver) = &bone.driver {
-                let raw = params.get(&driver.param);
+                let raw = driver_value(bone, driver, params);
                 let already_filtered = self.pose_filtered && crate::rebound::managed(&driver.param);
                 let val = if !already_filtered && driver.has_spring() && dt > 0.0 {
                     let filtered = self.states[i].step(
@@ -125,7 +128,15 @@ impl SkeletonDriverRuntime {
                 let d_sc = driver.eval_scale(val);
                 tr = add(tr, d_tr);
                 sc = [sc[0] * d_sc[0], sc[1] * d_sc[1]];
-                driver.eval(val)
+                let fan = finger_spread(rig, bone, params);
+                let fan = if driver.has_spring() {
+                    self.finger_fans[i].step(
+                        fan, dt, driver.spring_freq, driver.spring_damping, driver.spring_response,
+                    )
+                } else {
+                    fan
+                };
+                driver.eval(val) + fan
             } else {
                 0.0
             };

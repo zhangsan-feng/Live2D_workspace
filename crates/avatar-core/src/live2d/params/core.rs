@@ -83,6 +83,10 @@ impl Default for Live2DPhysicsConfig {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Live2DParams {
     values: HashMap<String, f32>,
+    #[serde(skip)]
+    pub strands: HashMap<String, super::super::strand::StrandMotion>,
+    #[serde(skip)]
+    pub reset_layers: bool,
 }
 
 impl Default for Live2DParams {
@@ -91,7 +95,7 @@ impl Default for Live2DParams {
         for def in PARAM_DEFINITIONS {
             values.insert(def.id.to_owned(), def.default_value);
         }
-        Self { values }
+        Self { values, strands: Default::default(), reset_layers: false }
     }
 }
 
@@ -137,6 +141,8 @@ impl Live2DParams {
 
     pub fn reset_defaults(&mut self) {
         self.values.clear();
+        self.strands.clear();
+        self.reset_layers = false;
         for def in PARAM_DEFINITIONS {
             self.values.insert(def.id.to_owned(), def.default_value);
         }

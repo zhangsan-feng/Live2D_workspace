@@ -5,9 +5,9 @@
 //! - Forearm-only swap (`arm_R_up_forearm`): replaces only the hanging forearm while keeping
 //!   the upper arm and puff sleeve intact.
 //!
-//! When a swapped arm part specifies `wrist_anchor` in `rig.json`, our 16-bone 3D hand smoothly
+//! When a swapped arm part specifies `wrist_anchor` in `rig.json`, the live hand smoothly
 //! hands off onto the swapped arm's live deformed wrist; when omitted (complete hand-painted
-//! raised arm+hand art), the hanging 2D/3D hand fades out cleanly to avoid double hands.
+//! raised arm+hand art), the hanging hand fades out cleanly to avoid double hands.
 
 use crate::live2d::{
     manifest::{PartMeta, RigCapabilities},
@@ -48,10 +48,10 @@ pub struct SwapWristAnchor {
     pub dir: [f32; 2],
     /// Smooth weight of the active alternate arm pose (`0..=1`).
     pub weight: f32,
-    /// `true` if the swapped arm art leaves the wrist open for a live 3D hand (`wrist_anchor` set);
-    /// `false` if the swapped arm PNG already includes a painted hand (suppress 2D/3D hand!).
+    /// `true` if the swapped arm art leaves the wrist open for a live hand (`wrist_anchor` set);
+    /// `false` if the swapped arm PNG already includes a painted hand (suppress the separate hand).
     pub has_open_wrist: bool,
-    /// Part index of the swapped arm layer so `planner.rs` draws the 3D hand right after it.
+    /// Part index of the swapped arm layer for the optional 3D hand renderer.
     pub part_index: usize,
     /// Live opacity of the swapped arm layer.
     pub opacity: f32,
@@ -119,8 +119,10 @@ pub(crate) struct ArmPoseSwapState {
     forearm_only: [[bool; 3]; 2],
     /// Smoothed blend weights `[Right, Left][Down, Raised, Chest]`.
     weights: [[f32; 3]; 2],
-    /// Latest live wrist handoff info per side for `hand3d_attach`.
+    /// Latest live wrist handoff info per side for the hand deformer.
     live_wrist: [Option<SwapWristAnchor>; 2],
+    baked_hand_weight: [f32; 2],
+    transitioning: bool,
 }
 
 #[inline]
@@ -138,6 +140,8 @@ impl ArmPoseSwapState {
             forearm_only: [[true; 3]; 2],
             weights: [[1.0, 0.0, 0.0]; 2],
             live_wrist: [None, None],
+            baked_hand_weight: [0.0; 2],
+            transitioning: false,
         };
         for (idx, p) in parts.iter().enumerate() {
             let Some((is_left, slot)) = classify_arm_pose_part(&p.id, p.arm_pose.as_deref()) else {
@@ -172,13 +176,11 @@ impl ArmPoseSwapState {
     }
 
     pub fn is_transitioning(&self) -> bool {
-        if !self.has_any_alt() {
-            return false;
-        }
-        self.weights
-            .iter()
-            .flatten()
-            .any(|&w| w > 0.005 && w < 0.995)
+        self.transitioning
+    }
+
+    pub fn hand_opacity(&self, side: usize) -> f32 {
+        1.0 - smoothstep01(self.baked_hand_weight[side])
     }
 
     pub fn live_wrist(&self, side: usize) -> Option<SwapWristAnchor> {
@@ -195,6 +197,8 @@ impl ArmPoseSwapState {
         parts: &mut [super::RuntimePart],
     ) {
         self.live_wrist = [None, None];
+        self.baked_hand_weight = [0.0; 2];
+        self.transitioning = false;
         if !self.has_any_alt() {
             return;
         }
@@ -229,14 +233,15 @@ impl ArmPoseSwapState {
                 let flex = params.get(p_elbow).max(0.0);
                 let chest_t = smoothstep01((heart - 0.16) / 0.36);
                 let raise_t = smoothstep01((lift.max(flex * 0.85) - 0.26) / 0.36);
-                if has_chest && chest_t > 0.001 {
-                    [1.0 - chest_t, 0.0, chest_t]
-                } else if has_raised && (raise_t > 0.001 || chest_t > 0.001) {
-                    let t = raise_t.max(chest_t);
-                    [1.0 - t, t, 0.0]
+                // Without Chest art the projected Down arm must remain available
+                // for the live heart pose, even on models with a baked Raised hand.
+                let raised = if has_raised {
+                    raise_t * (1.0 - chest_t)
                 } else {
-                    [1.0, 0.0, 0.0]
-                }
+                    0.0
+                };
+                let chest = if has_chest { chest_t } else { 0.0 };
+                [1.0 - raised - chest, raised, chest]
             };
 
             let prev_alt = self.weights[side][1] + self.weights[side][2];
@@ -249,6 +254,7 @@ impl ArmPoseSwapState {
                     w = target[i];
                 }
                 self.weights[side][i] = w.clamp(0.0, 1.0);
+                self.transitioning |= self.weights[side][i] != target[i];
             }
         }
 
@@ -265,7 +271,7 @@ impl ArmPoseSwapState {
     }
 
     /// Applies alpha-conserving crossfade opacity + subtle live pose micro-sway to swapped arms,
-    /// and computes the live wrist anchor for 3D hand handoff.
+    /// and computes the live wrist anchor for hand handoff.
     pub fn apply_opacity_and_sway(
         &mut self,
         params: &Live2DParams,
@@ -283,26 +289,19 @@ impl ArmPoseSwapState {
             if w_alt <= 0.004 {
                 continue;
             }
-            let active_slot = if w_chest >= w_raised {
-                ArmPoseSlot::Chest
-            } else {
-                ArmPoseSlot::Raised
-            };
-            let forearm_only = self.forearm_only[side][active_slot.index()];
-            let down_mul = (1.0 - w_alt * w_alt).clamp(0.0, 1.0);
+            let full_arm = (1..=2)
+                .filter(|&slot| !self.forearm_only[side][slot])
+                .map(|slot| self.weights[side][slot])
+                .sum::<f32>();
+            let mut swaps = [None; 2];
 
             // Subtle organic micro-sway around authored raised/chest pivot so swapped art stays alive.
             let p_arm = if side == 0 { "ParamArmR" } else { "ParamArmL" };
             let arm_val = params.get(p_arm);
             let dir_sign = if side == 0 { 1.0f32 } else { -1.0f32 };
             let breath = (params.get("ParamBreath") - 0.5) * 0.025;
-            let sway_angle = if active_slot == ArmPoseSlot::Raised {
-                ((arm_val - 0.78) * 0.14 * dir_sign + breath * dir_sign).clamp(-0.18, 0.18)
-            } else {
-                // Keep symmetrical chest-heart arms locked together at the centerline with zero seam gap.
-                0.0
-            };
-            let (s_ang, c_ang) = sway_angle.sin_cos();
+            let raised_sway =
+                ((arm_val - 0.78) * 0.14 * dir_sign + breath * dir_sign).clamp(-0.18, 0.18);
 
             for &e in &self.entries {
                 if e.side != side {
@@ -310,18 +309,23 @@ impl ArmPoseSwapState {
                 }
                 let p = &mut parts[e.part_index];
                 if e.slot == ArmPoseSlot::Down {
-                    if !forearm_only || e.is_forearm_part {
-                        p.live_opacity *= down_mul;
-                    }
+                    let weight = if e.is_forearm_part { w_alt } else { full_arm };
+                    p.live_opacity *= (1.0 - weight * weight).clamp(0.0, 1.0);
                     continue;
                 }
                 let w = self.weights[side][e.slot.index()];
-                if w <= 0.004 {
+                if w <= 0.004 || !p.meta.visible {
                     p.live_opacity = 0.0;
                     continue;
                 }
                 p.live_opacity *= smoothstep01(w);
 
+                let sway_angle = if e.slot == ArmPoseSlot::Raised {
+                    raised_sway
+                } else {
+                    0.0
+                };
+                let (s_ang, c_ang) = sway_angle.sin_cos();
                 // Pivot sway around live deformed pivot (preserving body_shift translation).
                 let mut piv = p.meta.pivot;
                 if body_shift.active {
@@ -337,8 +341,9 @@ impl ArmPoseSwapState {
                     }
                 }
 
-                // Publish live wrist anchor for the dominant swapped arm pose.
-                if e.slot == active_slot {
+                // Multiple layers may share the same arm pose. Prefer its explicit wrist.
+                let slot = &mut swaps[e.slot.index() - 1];
+                if !slot.is_some_and(|old: SwapWristAnchor| old.has_open_wrist) {
                     let has_open_wrist = p.meta.wrist_anchor.is_some();
                     let raw_wrist = p.meta.wrist_anchor.unwrap_or([
                         p.meta.bounds.x + p.meta.bounds.w * 0.5,
@@ -352,7 +357,10 @@ impl ArmPoseSwapState {
                     if sway_angle.abs() > 1e-4 {
                         let dx = live_w[0] - piv[0];
                         let dy = live_w[1] - piv[1];
-                        live_w = [piv[0] + dx * c_ang - dy * s_ang, piv[1] + dx * s_ang + dy * c_ang];
+                        live_w = [
+                            piv[0] + dx * c_ang - dy * s_ang,
+                            piv[1] + dx * s_ang + dy * c_ang,
+                        ];
                     }
                     let base_dir = p.meta.wrist_dir.unwrap_or([0.0, -1.0]);
                     let dl = (base_dir[0] * base_dir[0] + base_dir[1] * base_dir[1])
@@ -360,21 +368,50 @@ impl ArmPoseSwapState {
                         .max(1e-4);
                     let nd = [base_dir[0] / dl, base_dir[1] / dl];
                     let live_dir = [nd[0] * c_ang - nd[1] * s_ang, nd[0] * s_ang + nd[1] * c_ang];
-                    let prev_open = self.live_wrist[side].is_some_and(|w0| w0.has_open_wrist);
-                    if !prev_open || has_open_wrist {
-                        self.live_wrist[side] = Some(SwapWristAnchor {
-                            wrist: live_w,
-                            dir: live_dir,
-                            weight: w_alt,
-                            has_open_wrist,
-                            part_index: e.part_index,
-                            opacity: p.live_opacity,
-                        });
-                    }
+                    *slot = Some(SwapWristAnchor {
+                        wrist: live_w,
+                        dir: live_dir,
+                        weight: w,
+                        has_open_wrist,
+                        part_index: e.part_index,
+                        opacity: p.live_opacity,
+                    });
                 }
             }
+            self.baked_hand_weight[side] = swaps
+                .iter()
+                .flatten()
+                .filter(|swap| !swap.has_open_wrist)
+                .map(|swap| swap.weight)
+                .sum();
+            self.live_wrist[side] = blend_swaps(swaps);
         }
     }
+}
+
+/// Keep the wrist continuous while Raised and Chest artwork overlap. A painted
+/// hand contributes only opacity, while an open sleeve supplies a target frame.
+fn blend_swaps(swaps: [Option<SwapWristAnchor>; 2]) -> Option<SwapWristAnchor> {
+    let [Some(a), Some(b)] = swaps else {
+        return swaps.into_iter().flatten().next();
+    };
+    let mut result = if a.has_open_wrist != b.has_open_wrist {
+        if a.has_open_wrist { a } else { b }
+    } else if a.weight >= b.weight {
+        a
+    } else {
+        b
+    };
+    result.weight = (a.weight + b.weight).min(1.0);
+    if a.has_open_wrist && b.has_open_wrist {
+        let t = b.weight / (a.weight + b.weight);
+        for i in 0..2 {
+            result.wrist[i] = a.wrist[i] + (b.wrist[i] - a.wrist[i]) * t;
+        }
+        let turn = crate::live2d::skeleton2d::angle_between(a.dir, b.dir) * t;
+        result.dir = crate::live2d::skeleton2d::rotate(a.dir, turn);
+    }
+    Some(result)
 }
 
 /// Populates multi-pose arm capabilities on `RigCapabilities` from parsed parts.
@@ -446,6 +483,7 @@ mod tests {
             drape: None,
             follow_body: 0.0,
             hair_mode: None,
+            turn: Default::default(),
             swing: None,
             arm_pose: None,
             wrist_anchor,
@@ -455,9 +493,18 @@ mod tests {
 
     #[test]
     fn classifies_down_raised_and_chest_arm_layers() {
-        assert_eq!(classify_arm_pose_part("arm_R", None), Some((false, ArmPoseSlot::Down)));
-        assert_eq!(classify_arm_pose_part("arm_R_forearm", None), Some((false, ArmPoseSlot::Down)));
-        assert_eq!(classify_arm_pose_part("arm_R_up", None), Some((false, ArmPoseSlot::Raised)));
+        assert_eq!(
+            classify_arm_pose_part("arm_R", None),
+            Some((false, ArmPoseSlot::Down))
+        );
+        assert_eq!(
+            classify_arm_pose_part("arm_R_forearm", None),
+            Some((false, ArmPoseSlot::Down))
+        );
+        assert_eq!(
+            classify_arm_pose_part("arm_R_up", None),
+            Some((false, ArmPoseSlot::Raised))
+        );
         assert_eq!(
             classify_arm_pose_part("arm_L_up_forearm_2", None),
             Some((true, ArmPoseSlot::Raised))
@@ -492,7 +539,15 @@ mod tests {
                 mk_part("arm_R_forearm", 410., 900., 160., 300., true, None),
                 mk_part("hand_R", 390., 1140., 100., 200., true, None),
                 // Raised forward-foreshortened arm swap with explicit open wrist for 3D hand:
-                mk_part("arm_R_up", 460., 580., 190., 310., false, Some([510.0, 610.0])),
+                mk_part(
+                    "arm_R_up",
+                    460.,
+                    580.,
+                    190.,
+                    310.,
+                    false,
+                    Some([510.0, 610.0]),
+                ),
                 // Chest heart arm swap with painted hand baked in (wrist_anchor = None):
                 mk_part("arm_R_chest", 520., 620., 230., 260., false, None),
             ],
@@ -510,6 +565,7 @@ mod tests {
             render: Default::default(),
             motions: Vec::new(),
             yaw_limit: 30.0,
+            face_turn: Default::default(),
             capabilities: Default::default(),
         };
         populate_arm_pose_capabilities(&manifest.parts, &mut manifest.capabilities);
@@ -541,11 +597,15 @@ mod tests {
         raised.set("ParamArmR", 0.82);
         raised.set("ParamElbowR", 0.90);
         raised.set("ParamHandRGesture", 4.0);
+        raised.set("ParamHand3DEnabled", 1.0);
         for i in 1..=35 {
             deform.evaluate(&raised, i as f32 / 60.0, true, &[], &mut frame);
             deform.apply_shared_skeleton(&skel, &pose, &mut frame);
         }
-        assert!(!has_part(&frame, 2) && !has_part(&frame, 3), "down arm must fade out");
+        assert!(
+            !has_part(&frame, 2) && !has_part(&frame, 3),
+            "down arm must fade out"
+        );
         assert!(has_part(&frame, 5), "raised arm swap must be visible");
         let h3d = frame.hand3d[0].expect("open-wrist raised swap must attach 3D hand");
         assert!(
@@ -557,6 +617,7 @@ mod tests {
         // 3. Chest heart (`ParamChestHeart = 1.0`) -> swaps to `arm_R_chest` (baked hand) and hides 3D hand!
         let mut chest = Live2DParams::default();
         chest.set("ParamChestHeart", 1.0);
+        chest.set("ParamHand3DEnabled", 1.0);
         for i in 36..=75 {
             deform.evaluate(&chest, i as f32 / 60.0, true, &[], &mut frame);
             deform.apply_shared_skeleton(&skel, &pose, &mut frame);

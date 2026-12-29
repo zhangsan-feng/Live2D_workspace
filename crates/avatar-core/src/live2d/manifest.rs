@@ -100,6 +100,7 @@ pub struct PartMeta {
     pub mesh: Option<PartMesh>,
     pub drape: Option<PartDrape>,
     pub follow_body: f32,
+    pub turn: super::head_turn::PartTurn,
     pub hair_mode: Option<String>,
     pub swing: Option<TwintailSwing>,
     /// Optional explicit multi-pose arm slot (`"down"`, `"raised"`, `"chest"`).
@@ -214,6 +215,7 @@ pub struct RigKeyforms {
 /// Warp (4x4 Bezier or arbitrary lattice) or rotation deformer node.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Head9AxisDeformer {
+    pub turn: super::head_turn::PartTurn,
     pub id: String,
     pub parent: Option<String>,
     pub parts: Vec<String>,
@@ -357,6 +359,7 @@ pub enum PhysicsIntensity {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PhysicsChainSpec {
+    pub strand: Option<super::strand::StrandSpec>,
     pub id: String,
     pub nodes: Vec<PhysicsNode>,
     pub angle: Vec<PhysicsTerm>,
@@ -416,6 +419,8 @@ impl Default for HairPhysicsTuning {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct RenderConfig {
+    pub rebound_profile: ReboundProfile,
+    pub eye_lids: Option<EyeLids>,
     pub bangs_shadow: BangsShadowConfig,
     pub eye_gaze: Option<EyeGazeConfig>,
     pub collar_top: Option<f32>,
@@ -431,6 +436,8 @@ pub struct RenderConfig {
 impl Default for RenderConfig {
     fn default() -> Self {
         Self {
+            rebound_profile: ReboundProfile::default(),
+            eye_lids: None,
             bangs_shadow: BangsShadowConfig::default(),
             eye_gaze: None,
             collar_top: None,
@@ -489,6 +496,18 @@ pub struct RigManifest {
     pub physics_fps: Option<f32>,
     pub render: RenderConfig,
     pub motions: Vec<MotionClip>,
+    pub face_turn: super::head_turn::FaceTurn,
     pub yaw_limit: f32,
     pub capabilities: RigCapabilities,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Deserialize)]
+#[serde(rename_all="lowercase")]
+pub enum ReboundProfile {
+    #[default]
+    Legacy,
+    Responsive,
+}
+
+mod eye_lids;
+pub use eye_lids::{EyeLids, LidCurves};

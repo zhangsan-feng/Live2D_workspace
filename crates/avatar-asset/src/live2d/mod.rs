@@ -1,6 +1,8 @@
 //! Live2D `rig.json` parser, parallel PNG texture loader, and local character pack discovery.
 
 mod artwork;
+mod head_turn;
+mod strand;
 pub mod decontaminate;
 mod library;
 pub mod loader;

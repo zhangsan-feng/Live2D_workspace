@@ -10,7 +10,7 @@ use avatar_core::{
     Live2DMotionPlayer, Live2DParams, Live2DTrackingMode, SceneState,
     live2d::{
         Live2DDeformState, Live2DFrameOutput,
-        skeleton2d::{SkeletonRig, generate_default_skeleton},
+        skeleton2d::{SkeletonRig, bind_hand_fingers, generate_default_skeleton},
     },
 };
 
@@ -209,7 +209,10 @@ fn qingxiao_hand_dance_articulates_arms_without_double_ffd() {
     assert_eq!(params.get("ParamHandRGesture").round() as u8, 1);
 
     let mut wave_frame = Live2DFrameOutput::default();
-    deformer.evaluate(&params, 3.1, true, &[], &mut wave_frame);
+    // Advance the gesture crossfade through its 150 ms interval before sampling.
+    for i in 0..=10 {
+        deformer.evaluate(&params, 3.1 - (10 - i) as f32 / 60.0, true, &[], &mut wave_frame);
+    }
     assert!(evaluate_driven_pose(
         &skel_arc,
         &authored,
@@ -567,4 +570,59 @@ fn legacy_skeleton2d_json_deserializes_with_safe_defaults() {
     assert_eq!(parsed.bones[0].translation, [0.0, 0.0]);
     assert_eq!(parsed.bones[0].spring.stretch, 0.0);
     assert!(!parsed.bones[0].driver.as_ref().unwrap().has_spring());
+}
+
+#[test]
+fn qingxiao_legacy_packages_keep_feathered_slices_united_and_sway_forearm() {
+    for path in qingxiao_rig_paths() {
+        if !path.exists() {
+            continue;
+        }
+        let manifest = parse_rig_manifest_str(&std::fs::read_to_string(&path).unwrap(), "清宵").unwrap();
+        let mut rig: SkeletonRig = serde_json::from_slice(
+            &std::fs::read(path.with_file_name("skeleton2d.json")).unwrap(),
+        ).unwrap();
+        let original = rig.clone();
+        bind_hand_fingers(&mut rig, &manifest.parts);
+        assert!(rig.valid());
+        assert_eq!(rig.bones[..original.bones.len()], original.bones);
+        for side in ['L', 'R'] {
+            let wrist = rig.layers[&format!("hand_{side}")].points[0][0].bone;
+            // Qingxiao's hand_*_3/4/5 are co-bounded feathered slices of a single hand canvas,
+            // so they must stay united on the wrist bone to prevent feathered seam tearing.
+            for group in [2, 3, 4, 5] {
+                let id = format!("hand_{side}_{group}");
+                assert_eq!(rig.layers[&id].points[0][0].bone, wrist);
+            }
+            for suffix in ["", "_2", "_open", "_peace"] {
+                let id = format!("hand_{side}{suffix}");
+                assert_eq!(rig.layers.get(&id), original.layers.get(&id));
+            }
+        }
+        let rig = Arc::new(rig);
+        let authored = evaluate_ik(&rig);
+        let mut pose_left = Vec::new();
+        let mut pose_right = Vec::new();
+        let mut deformer = Live2DDeformState::new(manifest);
+        deformer.sync_shared_skeleton(&rig);
+        let mut frame = Live2DFrameOutput::default();
+        let mut params = Live2DParams::default();
+        params.set("ParamArmR", 0.8);
+        params.set("ParamElbowR", 0.94);
+        params.set("ParamForearmSwayR", -0.6);
+        evaluate_driven_pose(&rig, &authored, &params, &mut pose_left);
+        avatar_animation::skeleton2d::project_front_arms(&rig, &authored, &params, &mut pose_left);
+        params.set("ParamForearmSwayR", 0.6);
+        evaluate_driven_pose(&rig, &authored, &params, &mut pose_right);
+        avatar_animation::skeleton2d::project_front_arms(&rig, &authored, &params, &mut pose_right);
+        let wrist = rig.layers["hand_R"].points[0][0].bone;
+        assert!(
+            pose_right[wrist].head[0] - pose_left[wrist].head[0] > 40.0,
+            "ParamForearmSwayR must swing the raised forearm + wrist together"
+        );
+        deformer.evaluate(&params, 0., true, &[], &mut frame);
+        deformer.apply_shared_skeleton(&rig, &pose_right, &mut frame);
+        assert!(frame.hand3d.iter().all(Option::is_none));
+        assert!(frame.vertices.iter().all(|v| v.position.iter().all(|x| x.is_finite())));
+    }
 }
