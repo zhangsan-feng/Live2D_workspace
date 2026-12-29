@@ -20,52 +20,13 @@ pub fn motion_tab(controller: AppController, ui: WorkbenchSignals) -> impl IntoE
     let motion_ctrl = controller.clone();
     let reset_ctrl = controller.clone();
     view().flex().flex_col().w_full().gap(px(10.0)).child(
-        l2d_card("追踪模式与动作").child(
+        l2d_card("动作与表情").child(
             view()
                 .flex()
                 .flex_col()
                 .w_full()
                 .gap(px(8.0))
-                .child(
-                    view()
-                        .flex()
-                        .flex_row()
-                        .w_full()
-                        .gap(px(6.0))
-                        .child(
-                            l2d_pill_button(
-                                || SharedString::from("鼠标跟随"),
-                                move || ui.live2d_mode.get() == Live2DTrackingMode::Cursor,
-                                move || {
-                                    mode_cur.set_live2d_tracking_mode(Live2DTrackingMode::Cursor);
-                                    ui.live2d_mode.set(Live2DTrackingMode::Cursor);
-                                },
-                            )
-                            .flex_1(),
-                        )
-                        .child(
-                            l2d_pill_button(
-                                || SharedString::from("演示动作"),
-                                move || ui.live2d_mode.get() == Live2DTrackingMode::Demo,
-                                move || {
-                                    mode_demo.set_live2d_tracking_mode(Live2DTrackingMode::Demo);
-                                    ui.live2d_mode.set(Live2DTrackingMode::Demo);
-                                },
-                            )
-                            .flex_1(),
-                        )
-                        .child(
-                            l2d_pill_button(
-                                || SharedString::from("手动"),
-                                move || ui.live2d_mode.get() == Live2DTrackingMode::Manual,
-                                move || {
-                                    mode_man.set_live2d_tracking_mode(Live2DTrackingMode::Manual);
-                                    ui.live2d_mode.set(Live2DTrackingMode::Manual);
-                                },
-                            )
-                            .flex_1(),
-                        ),
-                )
+                .child(playback_progress(ui))
                 .child(
                     view()
                         .flex()
@@ -75,16 +36,26 @@ pub fn motion_tab(controller: AppController, ui: WorkbenchSignals) -> impl IntoE
                         .child(
                             l2d_pill_button(
                                 move || {
-                                    SharedString::from(if ui.live2d_motion_playing.get() {
-                                        "播放中"
+                                    SharedString::from(
+                                        if ui.live2d_mode.get() == Live2DTrackingMode::Demo
+                                            && ui.live2d_motion_playing.get()
+                                        {
+                                            "暂停"
+                                        } else {
+                                            "播放"
+                                        },
+                                    )
+                                },
+                                move || {
+                                    ui.live2d_mode.get() == Live2DTrackingMode::Demo
+                                        && ui.live2d_motion_playing.get()
+                                },
+                                move || {
+                                    if ui.live2d_mode.get() == Live2DTrackingMode::Demo {
+                                        play_ctrl.toggle_live2d_motion_playing();
                                     } else {
-                                        "已暂停"
-                                    })
-                                },
-                                move || ui.live2d_motion_playing.get(),
-                                move || {
-                                    let playing = play_ctrl.toggle_live2d_motion_playing();
-                                    ui.live2d_motion_playing.set(playing);
+                                        play_ctrl.select_live2d_motion(ui.live2d_motion_idx.get());
+                                    }
                                 },
                             )
                             .flex_1(),
@@ -126,6 +97,46 @@ pub fn motion_tab(controller: AppController, ui: WorkbenchSignals) -> impl IntoE
                     view()
                         .flex()
                         .flex_row()
+                        .w_full()
+                        .gap(px(6.0))
+                        .child(
+                            l2d_pill_button(
+                                || SharedString::from("鼠标跟随"),
+                                move || ui.live2d_mode.get() == Live2DTrackingMode::Cursor,
+                                move || {
+                                    mode_cur.set_live2d_tracking_mode(Live2DTrackingMode::Cursor);
+                                    ui.live2d_mode.set(Live2DTrackingMode::Cursor);
+                                },
+                            )
+                            .flex_1(),
+                        )
+                        .child(
+                            l2d_pill_button(
+                                || SharedString::from("演示动作"),
+                                move || ui.live2d_mode.get() == Live2DTrackingMode::Demo,
+                                move || {
+                                    mode_demo.select_live2d_motion(ui.live2d_motion_idx.get());
+                                    ui.live2d_mode.set(Live2DTrackingMode::Demo);
+                                },
+                            )
+                            .flex_1(),
+                        )
+                        .child(
+                            l2d_pill_button(
+                                || SharedString::from("手动"),
+                                move || ui.live2d_mode.get() == Live2DTrackingMode::Manual,
+                                move || {
+                                    mode_man.set_live2d_tracking_mode(Live2DTrackingMode::Manual);
+                                    ui.live2d_mode.set(Live2DTrackingMode::Manual);
+                                },
+                            )
+                            .flex_1(),
+                        ),
+                )
+                .child(
+                    view()
+                        .flex()
+                        .flex_row()
                         .flex_wrap()
                         .gap(px(6.0))
                         .child(dynamic(move || {
@@ -158,6 +169,46 @@ pub fn motion_tab(controller: AppController, ui: WorkbenchSignals) -> impl IntoE
                 ),
         ),
     )
+}
+
+fn playback_progress(ui: WorkbenchSignals) -> impl IntoElement {
+    let clock = move || {
+        if ui.live2d_mode.get() == Live2DTrackingMode::Demo {
+            ui.motion_clock.get()
+        } else {
+            [0.; 2]
+        }
+    };
+    let fraction = move || {
+        let [time, total] = clock();
+        (time / total.max(0.001)).clamp(0., 1.)
+    };
+    view()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap(px(8.))
+        .w_full()
+        .child(
+            view()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .h(px(6.))
+                .rounded(px(L2D_CONTROL_RADIUS))
+                .overflow_hidden()
+                .bg(rgb(L2D_BORDER))
+                .child(view().h_full().flex_grow(fraction).bg(rgb(L2D_SECONDARY)))
+                .child(view().h_full().flex_grow(move || 1. - fraction())),
+        )
+        .child(
+            text(move || {
+                let [time, total] = clock();
+                SharedString::from(format!("{time:.1} / {total:.1} s"))
+            })
+            .text_xs()
+            .text_color(rgb(L2D_TEXT_SECONDARY)),
+        )
 }
 
 /// Tab 3: Physics3 switches, tuning steppers, wireframe overlay, and LightRig lighting.
@@ -294,6 +345,27 @@ pub fn physics_tab(controller: AppController, ui: WorkbenchSignals) -> impl Into
         .child(
             l2d_card("物理手感微调")
                 .child(physics_stepper_row(
+                    "头部回弹",
+                    tune_ctrl.clone(),
+                    ui,
+                    |cfg| cfg.head_rebound,
+                    |cfg, d| cfg.head_rebound = rebound_step(cfg.head_rebound, d),
+                ))
+                .child(physics_stepper_row(
+                    "躯干回弹",
+                    tune_ctrl.clone(),
+                    ui,
+                    |cfg| cfg.body_rebound,
+                    |cfg, d| cfg.body_rebound = rebound_step(cfg.body_rebound, d),
+                ))
+                .child(physics_stepper_row(
+                    "四肢回弹",
+                    tune_ctrl.clone(),
+                    ui,
+                    |cfg| cfg.limb_rebound,
+                    |cfg, d| cfg.limb_rebound = rebound_step(cfg.limb_rebound, d),
+                ))
+                .child(physics_stepper_row(
                     "发丝刚度",
                     tune_ctrl.clone(),
                     ui,
@@ -394,6 +466,10 @@ pub fn physics_tab(controller: AppController, ui: WorkbenchSignals) -> impl Into
         )
 }
 
+fn rebound_step(value: f32, delta: f32) -> f32 {
+    ((value + delta) * 10.).round().clamp(0., 10.) / 10.
+}
+
 fn physics_stepper_row(
     label: &'static str,
     controller: AppController,
@@ -419,12 +495,11 @@ fn physics_stepper_row(
                 .gap(px(4.0))
                 .child(stepper_btn("−", move || {
                     dec.update_physics_config(|c| updater(c, -0.1));
-                    ui.live2d_param_rev.update(|n| *n = n.wrapping_add(1));
                 }))
                 .child(
                     view().w(px(38.0)).items_center().justify_center().child(
                         text(move || {
-                            let _ = ui.live2d_param_rev.get();
+                            let _ = ui.physics_revision.get();
                             let v = getter(&read.physics_config());
                             SharedString::from(format!("{v:.2}"))
                         })
@@ -434,7 +509,6 @@ fn physics_stepper_row(
                 )
                 .child(stepper_btn("+", move || {
                     inc.update_physics_config(|c| updater(c, 0.1));
-                    ui.live2d_param_rev.update(|n| *n = n.wrapping_add(1));
                 })),
         )
 }

@@ -84,6 +84,10 @@ impl Live2DPreferences {
         }
         l.params = l.manual_params.clone();
         l.physics = self.physics.clone();
+        let defaults = Live2DPhysicsConfig::default();
+        l.physics.head_rebound = finite(l.physics.head_rebound, defaults.head_rebound).clamp(0., 1.);
+        l.physics.body_rebound = finite(l.physics.body_rebound, defaults.body_rebound).clamp(0., 1.);
+        l.physics.limb_rebound = finite(l.physics.limb_rebound, defaults.limb_rebound).clamp(0., 1.);
         l.active_expression = self.expression.clone();
         l.active_vowel = self.vowel.clone();
         l.active_motion_index = self.motion_index.min(motion_count.saturating_sub(1));

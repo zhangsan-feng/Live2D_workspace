@@ -5,6 +5,8 @@
 //! - Pipeline & index-buffer state deduplication + procedural WhiteGrid/Transparent backdrop
 
 pub mod gpu_types;
+mod hand3d_gpu;
+mod hand3d_palette;
 mod planner;
 
 use avatar_asset::live2d::LoadedLive2DRig;
@@ -96,6 +98,7 @@ pub struct Live2DRenderer {
     has_indices: bool,
     has_wire_indices: bool,
     vertices_uploaded_once: bool,
+    hand3d: hand3d_gpu::Hand3DRenderer,
 }
 
 impl Live2DRenderer {
@@ -183,6 +186,8 @@ impl Live2DRenderer {
             "live2d_global_bg_mask",
         );
 
+        let hand3d = hand3d_gpu::Hand3DRenderer::new(ctx, &pipelines.global_bgl, target_format);
+
         Self {
             target_format,
             pipelines,
@@ -203,6 +208,7 @@ impl Live2DRenderer {
             has_indices: false,
             has_wire_indices: false,
             vertices_uploaded_once: false,
+            hand3d,
         }
     }
 
@@ -244,6 +250,8 @@ impl Live2DRenderer {
         }
         self.parts.reserve(textures.len());
         self.vertices_uploaded_once = false;
+        self.hand3d.sample_palette_from_textures(textures);
+        self.hand3d.reset_animators();
         let tex_format = if self.target_format.is_srgb() {
             wgpu::TextureFormat::Rgba8UnormSrgb
         } else {
@@ -551,6 +559,10 @@ impl Live2DRenderer {
             }
         }
 
+        // 1b. Pre-render depth-tested 16-bone 3D hand surfaces before the main pass.
+        self.hand3d
+            .prepare_and_render_surfaces(ctx, encoder, &frame.hand3d, time);
+
         // 2. Render background + ALL Live2D parts in ONE uninterrupted main render pass.
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("live2d_single_main_pass"),
@@ -581,6 +593,11 @@ impl Live2DRenderer {
         let mut active_kind: Option<DrawKind> = None;
 
         for d in &plan.main_draws {
+            if let DrawKind::Hand3D(side) = d.kind {
+                self.hand3d.draw_in_main_pass(&mut pass, global_bg_main, side);
+                active_kind = Some(d.kind);
+                continue;
+            }
             let Some(part) = self.parts.get(d.part_index) else {
                 continue;
             };
@@ -608,6 +625,7 @@ impl Live2DRenderer {
                     DrawKind::Multiply => &self.pipelines.multiply,
                     DrawKind::Shadow => &self.pipelines.shadow,
                     DrawKind::Wireframe => &self.pipelines.wireframe,
+                    DrawKind::Hand3D(_) => unreachable!(),
                 };
                 pass.set_pipeline(pipe);
                 active_kind = Some(d.kind);

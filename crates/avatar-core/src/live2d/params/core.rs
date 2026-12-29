@@ -19,6 +19,12 @@ pub enum Live2DTrackingMode {
 pub struct Live2DPhysicsConfig {
     pub enabled: bool,
     pub face_turn: bool,
+    #[serde(default = "default_head_rebound")]
+    pub head_rebound: f32,
+    #[serde(default = "default_body_rebound")]
+    pub body_rebound: f32,
+    #[serde(default = "default_limb_rebound")]
+    pub limb_rebound: f32,
     pub bust_enabled: bool,
     pub bust_intensity: f32,
     pub bust_softness: f32,
@@ -35,11 +41,26 @@ pub struct Live2DPhysicsConfig {
     pub ear_bounce: f32,
 }
 
+fn default_head_rebound() -> f32 {
+    0.8
+}
+
+fn default_body_rebound() -> f32 {
+    0.6
+}
+
+fn default_limb_rebound() -> f32 {
+    0.5
+}
+
 impl Default for Live2DPhysicsConfig {
     fn default() -> Self {
         Self {
             enabled: true,
             face_turn: true,
+            head_rebound: default_head_rebound(),
+            body_rebound: default_body_rebound(),
+            limb_rebound: default_limb_rebound(),
             bust_enabled: true,
             bust_intensity: 0.90,
             bust_softness: 1.00,

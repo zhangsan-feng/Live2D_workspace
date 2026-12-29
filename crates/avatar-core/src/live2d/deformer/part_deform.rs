@@ -5,7 +5,7 @@ use super::{
     eye_gaze::EyeGlobeTransform,
     kinematics::{FrameKinematics, rotate_2d, rotate_2d_cos_sin},
     part_deform_head::{HeadVertexCtx, deform_head_or_prop_vertex},
-    shared_skin::AnchorFrame,
+    shared_skin::{AnchorFrame, ShoulderAttachment},
 };
 use crate::live2d::{
     grip_glue::{PartGridMeta, resolve_effective_grip_mode},
@@ -84,6 +84,7 @@ pub(super) fn deform_single_part(
     grip_target_visible: bool,
     suppress_arm_ffd: bool,
     arm_frame: Option<AnchorFrame>,
+    shoulder_attachment: Option<ShoulderAttachment>,
 ) {
     let role = part.role;
     let b = part.meta.bounds;
@@ -411,6 +412,18 @@ pub(super) fn deform_single_part(
     let ahoge = p.get("ParamAhoge");
     let skirt_sway = p.get("ParamSkirtSway");
     let ribbon_sway = p.get("ParamRibbonSway");
+    // The clasp follows one point on the skirt. All split tassel layers
+    // share the same pivot and may only swing below it.
+    let clasp = if role == PartRole::WaistRibbon && anchors.has_skirt_bounds {
+        eval_cubic_warp_delta(
+            clamp01((root_x - anchors.skirt_x) / anchors.skirt_w.max(1.)),
+            clamp01((root_y - anchors.skirt_y) / anchors.skirt_h.max(1.)),
+            &kin.skirt_warp_dx,
+            &kin.skirt_warp_dy,
+        )
+    } else {
+        [0.; 2]
+    };
     let cat_bounce = p.get("ParamCatEarBounce");
     let lash_wiggle = p.get("ParamLashWiggle") * manifest.render.lash_wiggle;
 
@@ -483,7 +496,17 @@ pub(super) fn deform_single_part(
             PartRole::ArmLimb | PartRole::PropHand if arm_frame.is_some() => {
                 // The shared skeleton owns articulated motion. All arm layers
                 // start in one shoulder frame, without legacy limb sway.
-                [x, y] = arm_frame.unwrap().transform([x, y]);
+                let arm = arm_frame.unwrap().transform([x, y]);
+                if let Some(attachment) = shoulder_attachment {
+                    // Match the torso field at the cap; gradually transition to
+                    // the common rigid shoulder frame before reaching the elbow.
+                    let body = kin.eval_body_point(x, y, 1.0, true);
+                    let w = attachment.motion_weight([base[i], base[i + 1]]);
+                    x = body[0] + (arm[0] - body[0]) * w;
+                    y = body[1] + (arm[1] - body[1]) * w;
+                } else {
+                    [x, y] = arm;
+                }
             }
             PartRole::BodyInner => {
                 if by0 < kin.neck_collar_y {
@@ -575,13 +598,14 @@ pub(super) fn deform_single_part(
                 [x, y] = kin.eval_body_point(r[0], r[1], 1.12, true);
             }
             PartRole::WaistRibbon => {
-                let mw = (v * std::f32::consts::PI * 0.85).sin();
-                let tp = ((v - 0.16) / 0.84).max(0.0).powf(1.45);
-                x += (skirt_sway * 16.0 * mw + ribbon_sway * 38.0 * tp + kin.breath * 3.0 * tp)
-                    * (1.0 + strand_lag * 0.25);
-                y -= ribbon_sway.abs() * 7.5 * tp;
+                let tail = clamp01((by0 - root_y) / b.h.max(1.));
                 let r = rotate_2d_cos_sin(x, y, root_x, root_y, p_cos, p_sin);
-                [x, y] = kin.eval_body_point(r[0], r[1], 1.09, true);
+                [x, y] = kin.eval_body_point(
+                    r[0] + clasp[0] + ribbon_sway * 6. * tail * tail,
+                    r[1] + clasp[1],
+                    1.05,
+                    true,
+                );
             }
             PartRole::Ribbon => {
                 let tp = v.powf(1.35);

@@ -364,6 +364,9 @@ mod tests {
             follow_body: 0.0,
             hair_mode: None,
             swing: None,
+            arm_pose: None,
+            wrist_anchor: None,
+            wrist_dir: None,
         };
         let (_, loaded) = load(&rig_path, &[part]);
         assert_eq!(loaded.bones.len(), 1);

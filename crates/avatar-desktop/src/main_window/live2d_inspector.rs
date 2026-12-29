@@ -9,12 +9,12 @@ use super::widgets::*;
 pub enum Live2DInspectorTab {
     #[default]
     Viewport,
-    Expression,
     Tracking,
     Bones,
     Params,
     Layers,
     Physics,
+    #[serde(alias = "Expression")]
     Motion,
     Pet,
 }
@@ -22,7 +22,6 @@ pub enum Live2DInspectorTab {
 impl Live2DInspectorTab {
     pub const ALL: &'static [Self] = &[
         Self::Viewport,
-        Self::Expression,
         Self::Tracking,
         Self::Bones,
         Self::Params,
@@ -35,7 +34,6 @@ impl Live2DInspectorTab {
     pub fn short_label(self) -> &'static str {
         match self {
             Self::Viewport => "视角",
-            Self::Expression => "表情",
             Self::Tracking => "面捕",
             Self::Bones => "骨骼",
             Self::Params => "参数",
@@ -49,13 +47,12 @@ impl Live2DInspectorTab {
     pub fn title(self) -> &'static str {
         match self {
             Self::Viewport => "视角与显示",
-            Self::Expression => "表情与口型",
             Self::Tracking => "姿态 / 面捕",
             Self::Bones => "骨骼绑定",
             Self::Params => "参数调节",
             Self::Layers => "图层与贴图",
             Self::Physics => "物理与光照",
-            Self::Motion => "追踪与动作",
+            Self::Motion => "动作与表情",
             Self::Pet => "桌宠与 OBS 输出",
         }
     }

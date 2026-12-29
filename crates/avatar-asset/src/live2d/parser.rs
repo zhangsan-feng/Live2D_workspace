@@ -246,8 +246,17 @@ pub fn parse_rig_manifest_str(
             mesh_source_parents.push((parts.len(), ms.to_owned()));
         }
 
+        let arm_pose = po
+            .get("armPose")
+            .and_then(|v| v.as_str())
+            .map(str::to_owned);
+        let is_alt_arm = avatar_core::live2d::deformer::classify_arm_pose_part(
+            id,
+            arm_pose.as_deref(),
+        )
+        .is_some_and(|(_, slot)| slot != avatar_core::live2d::deformer::ArmPoseSlot::Down);
         let mut visible = po.get("visible").and_then(|v| v.as_bool()).unwrap_or(true);
-        if is_alt_hand_id(id) && po.get("visible").is_none() {
+        if (is_alt_hand_id(id) || is_alt_arm) && po.get("visible").is_none() {
             visible = false;
         }
         let mut opacity = f32_val(po.get("opacity"), 1.0).clamp(0.0, 1.0);
@@ -425,6 +434,10 @@ pub fn parse_rig_manifest_str(
                 .and_then(|v| v.as_str())
                 .map(str::to_owned),
             swing,
+            arm_pose,
+            wrist_anchor: pair_f32(po.get("wrist"))
+                .map(|p| to_canvas_px(p, canvas_width, canvas_height, convert_norm)),
+            wrist_dir: pair_f32(po.get("wristDir")),
         };
 
         if po.get("attach").and_then(|v| v.as_str()) == Some("head") && part.role.is_none() {

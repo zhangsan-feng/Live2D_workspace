@@ -4,6 +4,20 @@ use avatar_core::{Live2DTrackingMode, RenderDimension};
 use std::time::{Duration, Instant};
 
 #[test]
+fn rebound_updates_only_notify_on_valid_changes() {
+    let controller = AppController::new();
+    let mut sub = controller.subscribe_events(&[Physics, Parameters]);
+    let original = controller.physics_config();
+    for value in [original.body_rebound, -0.1, 1.1, f32::NAN] {
+        controller.update_physics_config(|cfg| cfg.body_rebound = value);
+        assert!(sub.try_take().is_empty());
+    }
+    assert_eq!(controller.physics_config(), original);
+    controller.update_physics_config(|cfg| cfg.limb_rebound = 0.2);
+    assert_eq!(sub.try_take(), [Physics].into_iter().collect());
+}
+
+#[test]
 fn controller_clones_share_filtered_notifications_not_other_sessions() {
     let controller = AppController::new();
     let source = controller.clone();

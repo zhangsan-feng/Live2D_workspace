@@ -3,9 +3,8 @@ use std::sync::Arc;
 
 use avatar_asset::live2d::LoadedLive2DRig;
 use avatar_core::{
-    Live2DMotionPlayer,
     live2d::{
-        builtin_motion_clips,
+        motion::studio_motion_clips,
         skeleton2d::{SkeletonRig, generate_default_skeleton},
     },
 };
@@ -61,7 +60,7 @@ pub struct Live2DUiMeta {
 
 impl Default for Live2DUiMeta {
     fn default() -> Self {
-        let builtin = builtin_motion_clips()
+        let builtin = studio_motion_clips()
             .into_iter()
             .map(|c| Live2DMotionInfo { name_zh: c.name_zh })
             .collect();
@@ -105,15 +104,7 @@ impl Live2DUiMeta {
             })
             .collect();
 
-        let mut player = Live2DMotionPlayer::default();
-        player.set_clips_with_rig(&rig.manifest.motions);
-        let motions = player
-            .clips()
-            .iter()
-            .map(|c| Live2DMotionInfo {
-                name_zh: c.name_zh.clone(),
-            })
-            .collect();
+        let motions = Self::default().motions;
         let default_skeleton = Arc::new(generate_default_skeleton(&rig.manifest));
 
         Self {

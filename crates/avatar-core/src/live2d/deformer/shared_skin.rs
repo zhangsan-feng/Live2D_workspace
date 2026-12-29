@@ -10,6 +10,20 @@ use crate::live2d::{
 };
 use std::sync::Arc;
 
+mod elbow_bend;
+mod hand3d_attach;
+mod physics_ownership;
+mod shoulder;
+pub(super) use shoulder::ShoulderAttachment;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum ArmSegmentKind {
+    #[default]
+    None,
+    Upper { root: usize, lower: usize },
+    Forearm { root: usize, lower: usize },
+}
+
 #[derive(Clone, Copy, Default)]
 pub(super) struct VertexWeights {
     indices: [u16; 4],
@@ -115,10 +129,16 @@ pub(super) struct SkinCache {
     pub parts: Vec<Option<Vec<VertexWeights>>>,
     pub bone_anchors: Vec<BoneAnchor>,
     pub bone_arm_roots: Vec<Option<usize>>,
+    pub bone_arm_forearms: Vec<Option<usize>>,
+    /// `(hand_bone_idx, arm_root_idx)` for `[Right, Left]` when articulated hands exist.
+    pub bone_hand_sides: [Option<(usize, usize)>; 2],
     pub part_arm_roots: Vec<Option<usize>>,
+    pub part_upper_only: Vec<bool>,
+    pub part_arm_segment: Vec<ArmSegmentKind>,
+    pub part_shoulder_attachments: Vec<Option<ShoulderAttachment>>,
     pub part_suppresses_physics3: Vec<bool>,
-    pub part_uses_authored_cloth: Vec<bool>,
-    pub any_authored_cloth: bool,
+    pub part_uses_authored_physics: Vec<bool>,
+    pub any_authored_physics: bool,
     pub part_suppresses_arm_ffd: Vec<bool>,
     pub any_suppressed: bool,
 }
@@ -269,9 +289,9 @@ pub(super) fn matrices(
                 .unwrap_or_else(|| frames.frame_for(anchor));
             let rest_head = frame.transform(b.rest_head);
             let head = frame.transform(b.head);
-            if b.projection.is_some() {
-                // Conjugate the limb's nonuniform projection by the common
-                // shoulder frame, so the wrist and sleeve still meet exactly.
+            if b.projection.is_some() || !b.is_unit_scale() {
+                // Conjugate the limb's nonuniform projection or axial squash/stretch
+                // by the live anchor frame so joints and child chains meet exactly.
                 use crate::live2d::skeleton2d::rotate;
                 let x = rotate(
                     b.transform_vector(rotate([1.0, 0.0], -frame.roll)),
@@ -290,20 +310,18 @@ pub(super) fn matrices(
                     head[1] - x[1] * rest_head[0] - y[1] * rest_head[1],
                 ]
             } else {
-                // Preserve the existing rigid transform for hair, skirt, and
-                // every other non-projected bone.
-                let (s, c) = b.angle.sin_cos();
-                [
-                    c - 1.0,
-                    -s,
-                    s,
-                    c - 1.0,
-                    head[0] - c * rest_head[0] + s * rest_head[1],
-                    head[1] - s * rest_head[0] - c * rest_head[1],
-                ]
+                // Preserve the existing rigid transform fast path.
+                rigid_matrix(rest_head, head, b.angle)
             }
         })
         .collect()
+}
+
+fn rigid_matrix(rest_head: Point, head: Point, angle: f32) -> [f32; 6] {
+    let (s, c) = angle.sin_cos();
+    [c - 1.0, -s, s, c - 1.0,
+     head[0] - c * rest_head[0] + s * rest_head[1],
+     head[1] - s * rest_head[0] - c * rest_head[1]]
 }
 
 pub(super) fn skin(
@@ -344,19 +362,40 @@ impl super::Live2DDeformState {
             .part_suppresses_arm_ffd
             .resize(self.parts.len(), false);
         cache.bone_arm_roots = (0..rig.bones.len()).map(|i| arm_root(rig, i)).collect();
+        cache.bone_hand_sides = [None, None];
+        for (i, b) in rig.bones.iter().enumerate() {
+            let Some(root) = cache.bone_arm_roots[i] else {
+                continue;
+            };
+            if let Some(d) = &b.driver {
+                if d.param == "ParamWristR" {
+                    cache.bone_hand_sides[0] = Some((i, root));
+                } else if d.param == "ParamWristL" {
+                    cache.bone_hand_sides[1] = Some((i, root));
+                }
+            }
+        }
+        cache.bone_arm_forearms = (0..rig.bones.len())
+            .map(|root| {
+                if cache.bone_arm_roots[root] != Some(root) {
+                    return None;
+                }
+                rig.bones.iter().position(|b| {
+                    b.parent == Some(root)
+                        && b.driver.as_ref().is_some_and(|d| {
+                            matches!(d.param.as_str(), "ParamElbowL" | "ParamElbowR")
+                        })
+                })
+            })
+            .collect();
         cache.part_arm_roots.resize(self.parts.len(), None);
         cache
-            .part_uses_authored_cloth
+            .part_uses_authored_physics
             .resize(self.parts.len(), false);
-        cache.any_authored_cloth = false;
-        let has_cloth_physics = self.manifest.physics.as_ref().is_some_and(|chains| {
-            chains.iter().any(|chain| {
-                chain
-                    .outputs
-                    .iter()
-                    .any(|out| matches!(out.param.as_str(), "ParamSkirtSway" | "ParamSkirtSway2"))
-            })
-        });
+        cache.any_authored_physics = false;
+        cache.part_upper_only.resize(self.parts.len(), false);
+        cache.part_arm_segment.resize(self.parts.len(), ArmSegmentKind::None);
+        cache.part_shoulder_attachments.resize(self.parts.len(), None);
         let mut any_suppressed = false;
         for (i, part) in self.parts.iter().enumerate() {
             let binding = rig.layers.get(&part.meta.id);
@@ -365,18 +404,15 @@ impl super::Live2DDeformState {
             }
             let overlapping = rig.suppress_overlapping_physics3
                 && binding.is_some_and(|b| skin_uses_dynamic_bone(b, rig));
-            // A model with a dedicated skirt Physics3 chain owns the skirt's
-            // deformation. Keep its authored FK/IK but do not stack a generic
-            // spring on top or zero the model's skirt parameters.
-            let authored_cloth = overlapping
-                && has_cloth_physics
-                && matches!(
-                    part.role,
-                    super::PartRole::SkirtPleated | super::PartRole::ClothSway
-                );
-            cache.part_uses_authored_cloth[i] = authored_cloth;
-            cache.any_authored_cloth |= authored_cloth;
-            let suppress = overlapping && !authored_cloth;
+            // Authored Physics3 owns the model's original hair, head accessories
+            // and skirt when present. Keep authored FK/IK, but don't let generic
+            // collisions or springs displace those carefully painted layers.
+            let authored_physics = overlapping && physics_ownership::owns_secondary_motion(
+                self.manifest.physics.as_deref(), part.role,
+            );
+            cache.part_uses_authored_physics[i] = authored_physics;
+            cache.any_authored_physics |= authored_physics;
+            let suppress = overlapping && !authored_physics;
             cache.part_suppresses_physics3[i] = suppress;
             cache.part_suppresses_arm_ffd[i] =
                 binding.is_some_and(|b| skin_driven_by_arm_param(b, rig));
@@ -388,6 +424,29 @@ impl super::Live2DDeformState {
             } else {
                 None
             };
+            cache.part_upper_only[i] = cache.part_arm_roots[i].is_some_and(|root| {
+                binding.is_some_and(|b| shoulder::rigid_to_root(b, root))
+            });
+            cache.part_arm_segment[i] = cache.part_arm_roots[i]
+                .and_then(|root| {
+                    let lower = cache.bone_arm_forearms.get(root).copied().flatten()?;
+                    let is_accessory =
+                        part.meta.id.contains("_cuff") || part.meta.id.contains("_charm");
+                    if is_accessory {
+                        return None;
+                    }
+                    if cache.part_upper_only[i] {
+                        Some(ArmSegmentKind::Upper { root, lower })
+                    } else if binding.is_some_and(|b| shoulder::rigid_to_root(b, lower)) {
+                        Some(ArmSegmentKind::Forearm { root, lower })
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(ArmSegmentKind::None);
+            cache.part_shoulder_attachments[i] = cache.part_arm_roots[i]
+                .filter(|_| cache.part_upper_only[i])
+                .and_then(|root| ShoulderAttachment::new(rig, root, &part.base_positions));
             any_suppressed |= suppress;
         }
         cache.bone_anchors = (0..rig.bones.len())
@@ -406,7 +465,7 @@ impl super::Live2DDeformState {
         self.apply_shared_skeleton_with_authored(rig, pose, pose, out);
     }
 
-    /// Author-provided cloth Physics3 takes priority over overlapping runtime
+    /// Author-provided secondary-motion Physics3 takes priority over overlapping runtime
     /// springs, without discarding the authored skeleton edits.
     pub fn apply_shared_skeleton_with_authored(
         &mut self,
@@ -428,7 +487,7 @@ impl super::Live2DDeformState {
         } else {
             Vec::new()
         };
-        let authored_transforms = if cache.any_authored_cloth && authored.len() == rig.bones.len() {
+        let authored_transforms = if cache.any_authored_physics && authored.len() == rig.bones.len() {
             matrices(
                 authored,
                 &cache.bone_anchors,
@@ -445,41 +504,104 @@ impl super::Live2DDeformState {
             .any(|v| v.abs() >= 1e-7);
         let body_shift = self.last_anchor_frames.body_shift;
         if valid_pose {
-            // Mark a projected arm group as front-facing when any segment
-            // enters foreground depth. Preserve all authored intra-group order.
+            // Don't move the whole shoulder group in front of the torso and
+            // shoulder decorations just because an elbow bends during idle.
+            // Only genuinely forward segments get foreground ordering, with
+            // attached shoulder caps retaining the authored layer order.
             let mut front_roots = [false; MAX_TREE_BONES];
+            let mut front_upper = [false; MAX_TREE_BONES];
             for (i, bone) in pose.iter().enumerate() {
                 if let (Some(root), Some(p)) = (cache.bone_arm_roots[i], bone.projection) {
                     let size = length(sub(rig.bones[root].tail, rig.bones[root].head));
-                    front_roots[root] |= p.depth > size * 0.05;
+                    if i == root {
+                        front_upper[root] = p.depth > size * 0.18;
+                    } else {
+                        front_roots[root] |= p.depth > size * 0.45;
+                    }
                 }
             }
             let front = |part: usize| {
-                cache
-                    .part_arm_roots
-                    .get(part)
-                    .copied()
-                    .flatten()
-                    .is_some_and(|root| front_roots[root])
+                cache.part_arm_roots[part].is_some_and(|root| {
+                    if cache.part_shoulder_attachments[part].is_some() {
+                        false
+                    } else if cache.part_upper_only[part] {
+                        front_upper[root]
+                    } else {
+                        front_roots[root] || front_upper[root]
+                    }
+                })
             };
             if out.draw_items.iter().any(|d| front(d.part_index)) {
                 out.draw_items.sort_by_key(|d| front(d.part_index));
             }
         }
         if !has_pose && !has_authored && !body_shift.active {
+            // Still emit neutral 3D hand wrist placements when articulated hands exist.
+            if valid_pose {
+                self.emit_hand3d_placements(rig, pose, out);
+            }
             return;
+        }
+        // Precompute smooth cubic-arc ElbowBend curves and non-uniform foreshortening
+        // profiles once per arm root (at most 2 arms), never per vertex.
+        let mut elbow_curves = [None; MAX_TREE_BONES];
+        let mut upper_folds = [None; MAX_TREE_BONES];
+        let mut lower_folds = [None; MAX_TREE_BONES];
+        if valid_pose && has_pose {
+            for (root, &maybe_lower) in cache.bone_arm_forearms.iter().enumerate() {
+                let Some(lower) = maybe_lower else {
+                    continue;
+                };
+                let frame = self.last_anchor_frames.arms[root];
+                elbow_curves[root] =
+                    elbow_bend::compute_elbow_curve(rig, pose, root, lower, frame);
+                upper_folds[root] =
+                    elbow_bend::compute_fold_profile(rig, pose, root, true, frame);
+                lower_folds[root] =
+                    elbow_bend::compute_fold_profile(rig, pose, lower, false, frame);
+            }
         }
         for (i, (part, weights)) in self.parts.iter().zip(&cache.parts).enumerate() {
             let start = part.base_vertex_offset as usize;
             let end = start + part.base_positions.len() / 2;
             let vertices = &mut out.vertices[start..end];
             if let Some(weights) = weights {
-                if cache.part_uses_authored_cloth[i] && !authored_transforms.is_empty() {
+                if cache.part_uses_authored_physics[i] && !authored_transforms.is_empty() {
                     if has_authored {
                         skin(weights, &authored_transforms, vertices);
                     }
                 } else if has_pose {
-                    skin(weights, &transforms, vertices);
+                    if let (Some(attachment), Some(root)) = (
+                        cache.part_shoulder_attachments[i], cache.part_arm_roots[i],
+                    ) {
+                        let pinned = shoulder::parent_matrix(pose, rig, root, self.last_anchor_frames.arms[root]);
+                        shoulder::skin_shoulder(attachment, &part.base_positions, pinned, transforms[root], vertices);
+                    } else {
+                        skin(weights, &transforms, vertices);
+                    }
+                    match cache.part_arm_segment[i] {
+                        ArmSegmentKind::Upper { root, .. } => {
+                            elbow_bend::refine_arm_vertices(
+                                vertices,
+                                true,
+                                upper_folds[root].as_ref(),
+                                elbow_curves[root].as_ref(),
+                                cache.part_shoulder_attachments[i],
+                                &part.base_positions,
+                            );
+                        }
+                        ArmSegmentKind::Forearm { root, .. } => {
+                            elbow_bend::refine_arm_vertices(
+                                vertices,
+                                false,
+                                lower_folds[root].as_ref(),
+                                elbow_curves[root].as_ref(),
+                                None,
+                                &part.base_positions,
+                            );
+                        }
+                        ArmSegmentKind::None => {}
+                    }
                 }
             }
             // Project the already posed arm, not its rest vertices. The common
@@ -492,7 +614,11 @@ impl super::Live2DDeformState {
                 }
             }
         }
+        if valid_pose {
+            self.emit_hand3d_placements(rig, pose, out);
+        }
     }
+
 }
 
 #[cfg(test)]
@@ -507,7 +633,7 @@ mod tests {
             head: [2., 3.],
             tail: [2., 13.],
             angle: 0.2,
-            projection: None,
+            ..Default::default()
         }];
         let mut a = [Live2DVertex {
             position: [10., 10.],
@@ -546,7 +672,7 @@ mod tests {
             head: [100., 100.],
             tail: [100., 150.],
             angle: 0.0,
-            projection: None,
+            ..Default::default()
         }];
         let mut v_rest = [Live2DVertex {
             position: [140., 165.],
@@ -563,7 +689,7 @@ mod tests {
             head: [100., 100.],
             tail: [50., 100.],
             angle: std::f32::consts::FRAC_PI_2,
-            projection: None,
+            ..Default::default()
         }];
         let mut v_rot = [Live2DVertex {
             position: [140., 165.],
@@ -588,5 +714,33 @@ mod tests {
         let w = weights_at(&b, [0.5 / (PAINT_GRID - 1) as f32; 2]);
         assert_eq!(w.weights.iter().filter(|w| **w > 0.0).count(), 4);
         assert!((w.weights.iter().sum::<f32>() - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn axial_stretch_and_translation_skin_cleanly_in_rotated_head_frame() {
+        let binding = LayerSkin::rigid(0);
+        let frames = SkeletonAnchorFrames {
+            head: AnchorFrame {
+                rest: [100., 100.],
+                live: [120., 105.],
+                roll: 0.25,
+            },
+            ..Default::default()
+        };
+        let mut r = SkeletonRig::default();
+        r.bones
+            .push(TreeBone::new("hair".into(), None, [100., 100.], [100., 150.]));
+        let mut pose = Vec::new();
+        forward_extended(&r, &[0.0], &[[5.0, 0.0]], &[[1.2, 0.9]], &mut pose);
+        let m = matrices(&pose, &[BoneAnchor::Head], &[], &frames);
+        let live_tail_rest = frames.head.transform([100., 150.]);
+        let mut v = [Live2DVertex {
+            position: live_tail_rest,
+            uv: [0.5, 1.0],
+        }];
+        skin(&compile(&binding, &[0.5, 1.0]), &m, &mut v);
+        let expected = frames.head.transform(pose[0].tail);
+        assert!((v[0].position[0] - expected[0]).abs() < 1e-3);
+        assert!((v[0].position[1] - expected[1]).abs() < 1e-3);
     }
 }

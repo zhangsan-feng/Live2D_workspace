@@ -4,9 +4,11 @@ use avatar_core::live2d::{params::Live2DParams, skeleton2d::*};
 mod arm_constraints;
 mod arm_ik;
 mod front_arm;
+mod spring_driver;
 pub use front_arm::project_front_arms;
+pub use spring_driver::SkeletonDriverRuntime;
 
-/// Layers Live2D parameter-driven bone rotations atop an authored FK/IK pose.
+/// Layers Live2D parameter-driven bone transforms atop an authored FK/IK pose.
 /// Returns `true` when `out` was populated (at least one bone has a driver).
 pub fn evaluate_driven_pose(
     rig: &SkeletonRig,
@@ -17,17 +19,30 @@ pub fn evaluate_driven_pose(
     if !rig.has_param_drivers() || authored.len() != rig.bones.len() {
         return false;
     }
+    let n = rig.bones.len();
     let mut angles = [0.0f32; MAX_TREE_BONES];
+    let mut translations = [[0.0f32; 2]; MAX_TREE_BONES];
+    let mut scales = [[1.0f32; 2]; MAX_TREE_BONES];
     for (i, bone) in rig.bones.iter().enumerate() {
         let base = authored[i].angle - bone.parent.map_or(0.0, |p| authored[p].angle);
-        let delta = bone
-            .driver
-            .as_ref()
-            .map_or(0.0, |d| d.eval(params.get(&d.param)));
+        let (delta, tr, sc) = if let Some(d) = &bone.driver {
+            let v = params.get(&d.param);
+            let dt = d.eval_translation(v);
+            let ds = d.eval_scale(v);
+            (
+                d.eval(v),
+                add(bone.translation, dt),
+                [bone.scale[0] * ds[0], bone.scale[1] * ds[1]],
+            )
+        } else {
+            (0.0, bone.translation, bone.scale)
+        };
         angles[i] = arm_constraints::constrain_driver(rig, i, base, delta);
+        translations[i] = tr;
+        scales[i] = sc;
     }
-    let angles = &mut angles[..rig.bones.len()];
-    forward(rig, angles, out);
+    let angles = &mut angles[..n];
+    forward_extended(rig, angles, &translations[..n], &scales[..n], out);
     // An explicit wrist target owns the wrist; motion parameters cannot pull it away.
     for target in &rig.ik {
         arm_ik::solve_wrist(rig, target, angles, out);

@@ -89,6 +89,7 @@ pub struct WorkbenchSignals {
     pub live2d_fps: Signal<u32>,
     pub live2d_fx_rev: Signal<u32>,
     pub live2d_param_rev: Signal<u32>,
+    pub physics_revision: Signal<u32>,
     pub tracking_settings: Signal<avatar_core::input::TrackingSettings>,
     pub live2d_mode: Signal<Live2DTrackingMode>,
     pub pose_active: Signal<bool>,
@@ -97,6 +98,7 @@ pub struct WorkbenchSignals {
     pub live2d_bust: Signal<bool>,
     pub live2d_breath: Signal<bool>,
     pub live2d_autoblink: Signal<bool>,
+    pub motion_clock: Signal<[f32; 2]>,
     pub live2d_motion_idx: Signal<usize>,
     pub live2d_motion_playing: Signal<bool>,
     pub live2d_motion_speed: Signal<f32>,
@@ -152,6 +154,7 @@ impl WorkbenchSignals {
             live2d_fps: signal(0),
             live2d_fx_rev: signal(0),
             live2d_param_rev: signal(0),
+            physics_revision: signal(0),
             tracking_settings: signal(Default::default()),
             live2d_mode: signal(Live2DTrackingMode::Cursor),
             pose_active: signal(false),
@@ -160,6 +163,7 @@ impl WorkbenchSignals {
             live2d_bust: signal(true),
             live2d_breath: signal(true),
             live2d_autoblink: signal(true),
+            motion_clock: signal([0.; 2]),
             live2d_motion_idx: signal(0),
             live2d_motion_playing: signal(true),
             live2d_motion_speed: signal(1.0),
@@ -436,6 +440,14 @@ fn build_workbench() -> impl IntoElement {
     // Sample the dedicated playback clock only while playing; no per-frame bus traffic.
     let timeline_clock = controller.clone();
     let _timeline_timer = set_interval(Duration::from_millis(50), move || {
+        if !ui.is_3d() && ui.show_work_menu.get()
+            && ui.live2d_inspector_tab.get() == live2d_inspector::Live2DInspectorTab::Motion
+            && ui.live2d_mode.get() == avatar_core::Live2DTrackingMode::Demo
+            && let Some(clock) = timeline_clock.live2d_motion_clock()
+            && ui.motion_clock.get() != clock
+        {
+            ui.motion_clock.set(clock);
+        }
         if ui.is_3d() && ui.w3d.timeline.get().playing {
             let state = timeline_clock.timeline_3d();
             if ui.w3d.timeline.get() != state {

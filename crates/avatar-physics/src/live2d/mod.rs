@@ -2,6 +2,7 @@
 
 pub mod chains;
 pub mod engine;
+pub mod rebound;
 
 pub use chains::{default_physics_chains, MultiPendulumChain};
 pub use engine::Live2DPhysicsEngine;

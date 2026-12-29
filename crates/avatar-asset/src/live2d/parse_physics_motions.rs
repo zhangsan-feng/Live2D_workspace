@@ -417,5 +417,6 @@ pub fn detect_capabilities(
             }
         }
     }
+    avatar_core::live2d::deformer::populate_arm_pose_capabilities(parts, &mut caps);
     caps
 }

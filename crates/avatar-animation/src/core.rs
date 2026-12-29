@@ -1,6 +1,7 @@
 //! Live2D frame evaluation: source selection, motion, smoothing and physics.
 use avatar_core::{
-    Live2DMotionPlayer, Live2DParams, Live2DTrackingMode, SceneState, live2d::builtin_motion_clips,
+    Live2DMotionPlayer, Live2DParams, Live2DTrackingMode, SceneState,
+    live2d::motion::studio_motion_clips,
 };
 use avatar_physics::Live2DPhysicsEngine;
 use avatar_render_pipeline::SharedLive2DRigHandle;
@@ -10,8 +11,11 @@ pub struct Live2DRuntimeDriver {
     slot: SharedLive2DRigHandle,
     synced_revision: u64,
     physics: Live2DPhysicsEngine,
+    rebound: crate::rebound::PoseRebound,
     bone_physics: avatar_physics::bones2d::BonePhysics,
     skeleton_physics: avatar_physics::skeleton2d::SkeletonPhysics,
+    skeleton_driver: crate::skeleton2d::SkeletonDriverRuntime,
+    filtered_skeleton_params: Live2DParams,
     driven_skeleton_pose: avatar_core::live2d::skeleton2d::SkeletonPose,
     projected_skeleton_pose: avatar_core::live2d::skeleton2d::SkeletonPose,
     motion_player: Live2DMotionPlayer,
@@ -22,6 +26,7 @@ pub struct Live2DRuntimeDriver {
     smooth_eye_y: f32,
     smooth_idle_roll: f32,
     last_motion_idx: usize,
+    last_request: u64,
     last_mode: Live2DTrackingMode,
     pose: crate::pose::PoseRuntime,
 }
@@ -32,11 +37,15 @@ impl Live2DRuntimeDriver {
             slot,
             synced_revision: 0,
             physics: Live2DPhysicsEngine::new(),
+            rebound: Default::default(),
             bone_physics: Default::default(),
             skeleton_physics: Default::default(),
+            skeleton_driver: crate::skeleton2d::SkeletonDriverRuntime::with_pose_filter(),
+            filtered_skeleton_params: Live2DParams::default(),
             driven_skeleton_pose: Vec::new(),
             projected_skeleton_pose: Vec::new(),
-            motion_player: Live2DMotionPlayer::new(builtin_motion_clips()),
+            motion_player: Live2DMotionPlayer::new(studio_motion_clips()),
+            last_request: 0,
             yaw_limit: 30.0,
             smooth_ptr_x: 0.0,
             smooth_ptr_y: 0.0,
@@ -55,8 +64,10 @@ impl Live2DRuntimeDriver {
             return;
         }
         self.synced_revision = guard.revision;
+        self.rebound.reset();
         self.bone_physics = Default::default();
         self.skeleton_physics = Default::default();
+        self.skeleton_driver.reset();
         self.pose = Default::default();
         self.smooth_ptr_x = 0.0;
         self.smooth_ptr_y = 0.0;
@@ -69,12 +80,12 @@ impl Live2DRuntimeDriver {
             self.physics.set_hair_tuning(meta.hair_physics);
             self.physics.set_head_range(meta.head_range);
             self.yaw_limit = meta.yaw_limit;
-            self.motion_player.set_clips_with_rig(&meta.motions);
+            self.motion_player.select_clip(0, None);
             self.last_motion_idx = self.motion_player.active_index();
         } else {
             self.physics.set_chains(None, None);
             self.yaw_limit = 30.0;
-            self.motion_player = Live2DMotionPlayer::new(builtin_motion_clips());
+            self.motion_player.select_clip(0, None);
             self.last_motion_idx = 0;
         }
     }
@@ -88,17 +99,26 @@ impl Live2DRuntimeDriver {
 
         // Sync motion selection & playback speed from UI state.
         let mode = scene.live2d.tracking_mode;
-        if mode != self.last_mode {
+        let mut phys_cfg = scene.live2d.physics.clone();
+        phys_cfg.enabled = scene.enable_physics && phys_cfg.enabled;
+        let simulate = phys_cfg.enabled && mode != Live2DTrackingMode::Manual;
+        let paused = mode == Live2DTrackingMode::Demo && !scene.live2d.motion_playing;
+        if dt_secs > 0.2 || !simulate {
+            self.rebound.reset();
+        }
+        let changed_mode = mode != self.last_mode;
+        if changed_mode {
+            self.rebound.reset();
             self.pose = Default::default();
-            if mode == Live2DTrackingMode::Demo {
-                let idx = scene.live2d.active_motion_index;
-                self.motion_player
-                    .select_clip(idx, Some(&scene.live2d.params));
-                self.last_motion_idx = idx;
-            }
             self.last_mode = mode;
         }
-        if scene.live2d.active_motion_index != self.last_motion_idx {
+        if mode == Live2DTrackingMode::Demo
+            && (changed_mode
+                || scene.live2d.active_motion_index != self.last_motion_idx
+                || self.last_request != scene.live2d.motion_request)
+        {
+            self.last_request = scene.live2d.motion_request;
+            self.rebound.reset();
             let idx = scene.live2d.active_motion_index;
             self.motion_player
                 .select_clip(idx, Some(&scene.live2d.params));
@@ -108,6 +128,7 @@ impl Live2DRuntimeDriver {
         self.motion_player.set_playing(scene.live2d.motion_playing);
 
         let mut next = scene.live2d.manual_params.clone();
+        let mut pointer_target = None;
         let allow_auto_blink;
 
         match mode {
@@ -156,6 +177,26 @@ impl Live2DRuntimeDriver {
                 let ax = (next.get("ParamAngleX") + cursor_yaw).clamp(-30.0, 30.0);
                 let ay = (next.get("ParamAngleY") - cursor_pitch).clamp(-30.0, 30.0);
                 let az = (next.get("ParamAngleZ") + idle_sway * 0.65).clamp(-30.0, 30.0);
+                // Spring targets bypass the cursor low-pass to avoid double lag.
+                if simulate {
+                    let x = (target_x * 0.96).tanh();
+                    let y = (target_y * 0.96).tanh();
+                    pointer_target = Some((
+                        [
+                            next.get("ParamAngleX") + x * self.yaw_limit,
+                            next.get("ParamAngleY") - y * 16.,
+                            az,
+                        ],
+                        [
+                            next.get("ParamBodyAngleX") + x * 4.,
+                            next.get("ParamBodyAngleY") - y * 2.,
+                            next.get("ParamBodyAngleZ") + idle_sway * 0.25,
+                            next.get("ParamBodyPosX"),
+                            next.get("ParamBodyPosY"),
+                            next.get("ParamBodyPosZ"),
+                        ],
+                    ));
+                }
 
                 // The eye leads the movement; after the head catches up it only
                 // supplies the remaining gaze offset instead of doubling the turn.
@@ -198,18 +239,15 @@ impl Live2DRuntimeDriver {
                         + (t * 0.62 + 1.85).sin() * 0.045
                         + breath_wave * 0.02)
                         .clamp(-1.0, 1.0);
-                    let elbow_r = (next.get("ParamElbowR")
-                        + 0.08
-                        + (t * 0.68 - 0.35).sin() * 0.055)
+                    let elbow_r =
+                        (next.get("ParamElbowR") + 0.08 + (t * 0.68 - 0.35).sin() * 0.055)
+                            .clamp(-1.0, 1.0);
+                    let elbow_l = (next.get("ParamElbowL") + 0.08 + (t * 0.62 + 1.2).sin() * 0.055)
                         .clamp(-1.0, 1.0);
-                    let elbow_l = (next.get("ParamElbowL")
-                        + 0.08
-                        + (t * 0.62 + 1.2).sin() * 0.055)
-                        .clamp(-1.0, 1.0);
-                    let wrist_r = (next.get("ParamWristR") + (t * 0.85 + 0.5).sin() * 0.09)
-                        .clamp(-1.0, 1.0);
-                    let wrist_l = (next.get("ParamWristL") + (t * 0.81 + 2.1).sin() * 0.09)
-                        .clamp(-1.0, 1.0);
+                    let wrist_r =
+                        (next.get("ParamWristR") + (t * 0.85 + 0.5).sin() * 0.09).clamp(-1.0, 1.0);
+                    let wrist_l =
+                        (next.get("ParamWristL") + (t * 0.81 + 2.1).sin() * 0.09).clamp(-1.0, 1.0);
                     next.set("ParamArmR", arm_r);
                     next.set("ParamArmL", arm_l);
                     next.set("ParamElbowR", elbow_r);
@@ -234,7 +272,11 @@ impl Live2DRuntimeDriver {
             }
             Live2DTrackingMode::Demo => {
                 let base = Live2DParams::default();
-                next = self.motion_player.step(dt, &base);
+                next = self.motion_player.step(if paused { 0. } else { dt }, &base);
+                scene.live2d.motion_clock = [
+                    self.motion_player.elapsed_seconds(),
+                    self.motion_player.active_clip().duration,
+                ];
                 // Preserve user's explicit vowel if selected.
                 if scene.live2d.active_vowel.is_some() {
                     for pid in [
@@ -269,9 +311,15 @@ impl Live2DRuntimeDriver {
             next.set("ParamHandRGesture", gr as f32);
         }
 
-        // Sync global enable_physics toggle with Live2D physics config.
-        let mut phys_cfg = scene.live2d.physics.clone();
-        phys_cfg.enabled = scene.enable_physics && scene.live2d.physics.enabled;
+        // Hair, skeleton and renderer consume a single simulated pose.
+        if simulate {
+            self.rebound.apply(
+                &mut next,
+                &phys_cfg,
+                if paused { 0. } else { dt },
+                pointer_target,
+            );
+        }
         self.physics
             .update(dt, &mut next, &phys_cfg, allow_auto_blink);
 
@@ -284,29 +332,52 @@ impl Live2DRuntimeDriver {
             &mut scene.live2d.bone_pose,
         );
         let skeleton = &mut scene.live2d;
-        let head =
-            (next.get("ParamAngleX") + next.get("ParamBodyAngleX") + next.get("ParamAngleZ"))
-                .to_radians();
-        let driven = crate::skeleton2d::evaluate_driven_pose(
+        let ax = next.get("ParamAngleX");
+        let ay = next.get("ParamAngleY");
+        let az = next.get("ParamAngleZ");
+        let bx = next.get("ParamBodyAngleX");
+        let bz = next.get("ParamBodyAngleZ");
+        let bpx = next.get("ParamBodyPosX");
+        let bpy = next.get("ParamBodyPosY");
+        let breath = next.get("ParamBreath");
+        let motion = avatar_physics::skeleton2d::SkeletonMotionInput {
+            head_angle: (ax * 0.55 + az + bz * 0.45).to_radians(),
+            head_shift: [
+                ax * 2.2 + bpx * 65.0 + bx * 1.4,
+                -ay * 1.8 - bpy * 55.0 - (breath - 0.5) * 8.0,
+            ],
+            body_angle: (bx * 0.45 + bz).to_radians(),
+            body_shift: [bpx * 65.0 + bx * 1.6, -bpy * 55.0 - (breath - 0.5) * 10.0],
+            breath,
+        };
+        let driven = self.skeleton_driver.evaluate(
             &skeleton.skeleton,
             &skeleton.skeleton_authored,
             &next,
+            dt,
             &mut self.driven_skeleton_pose,
+            &mut self.filtered_skeleton_params,
         );
         let base_pose = if driven {
             self.driven_skeleton_pose.as_slice()
         } else {
             skeleton.skeleton_authored.as_slice()
         };
-        let simulated = self.skeleton_physics.step(
-            &skeleton.skeleton, base_pose, dt, head, phys_cfg.enabled,
+        let simulated = self.skeleton_physics.step_with_motion(
+            &skeleton.skeleton,
+            base_pose,
+            dt,
+            motion,
+            phys_cfg.enabled,
         );
         if simulated.is_some() || driven {
             let live = simulated.map_or(base_pose, |pose| pose.as_slice());
             self.projected_skeleton_pose.clear();
             self.projected_skeleton_pose.extend_from_slice(live);
             crate::skeleton2d::project_front_arms(
-                &skeleton.skeleton, &skeleton.skeleton_authored, &next,
+                &skeleton.skeleton,
+                &skeleton.skeleton_authored,
+                &self.filtered_skeleton_params,
                 &mut self.projected_skeleton_pose,
             );
             if skeleton.skeleton_pose.as_ref() != &self.projected_skeleton_pose {

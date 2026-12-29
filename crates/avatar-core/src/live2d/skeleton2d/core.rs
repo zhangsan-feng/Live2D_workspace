@@ -3,10 +3,10 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, f32::consts::PI};
 
-pub const MAX_TREE_BONES: usize = 64;
-pub const MAX_IK_TARGETS: usize = 8;
+pub const MAX_TREE_BONES: usize = 128;
+pub const MAX_IK_TARGETS: usize = 16;
 pub const MAX_IK_CHAIN: usize = 12;
-pub const MAX_COLLIDERS: usize = 16;
+pub const MAX_COLLIDERS: usize = 32;
 pub const PAINT_GRID: usize = 16;
 pub const MAX_STROKE_POINTS: usize = 512;
 
@@ -58,87 +58,22 @@ pub enum BoneAnchor {
     Body,
 }
 
-/// Per-bone angular spring parameters for dynamic 2D skeleton simulation.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct BoneSpringParams {
-    pub stiffness: f32,
-    pub damping: f32,
-    pub wind: f32,
-    pub gravity: f32,
-}
-
-impl Default for BoneSpringParams {
-    fn default() -> Self {
-        Self {
-            stiffness: 26.0,
-            damping: 4.8,
-            wind: 1.0,
-            gravity: 0.0,
-        }
-    }
-}
-
-impl BoneSpringParams {
-    pub fn valid(self) -> bool {
-        self.stiffness.is_finite()
-            && (1.0..=120.0).contains(&self.stiffness)
-            && self.damping.is_finite()
-            && (0.5..=30.0).contains(&self.damping)
-            && self.wind.is_finite()
-            && (0.0..=4.0).contains(&self.wind)
-            && self.gravity.is_finite()
-            && (0.0..=40.0).contains(&self.gravity)
-    }
-}
-
-/// Optional Live2D parameter driving a bone's local rotation (in radians).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct BoneParamDriver {
-    pub param: String,
-    /// Local rotation delta (radians) when the parameter is `+1.0`.
-    pub positive_rad: f32,
-    /// Local rotation delta (radians) when the parameter is `-1.0`.
-    pub negative_rad: f32,
-}
-
-impl BoneParamDriver {
-    pub fn new(param: impl Into<String>, positive_rad: f32, negative_rad: f32) -> Self {
-        Self {
-            param: param.into(),
-            positive_rad,
-            negative_rad,
-        }
-    }
-
-    pub fn symmetric(param: impl Into<String>, max_rad: f32) -> Self {
-        Self::new(param, max_rad, -max_rad)
-    }
-
-    pub fn valid(&self) -> bool {
-        !self.param.is_empty()
-            && self.param.len() <= 64
-            && self.positive_rad.is_finite()
-            && self.negative_rad.is_finite()
-            && self.positive_rad.abs() <= PI
-            && self.negative_rad.abs() <= PI
-    }
-
-    /// Evaluates the local rotation offset for a normalized parameter value (`-1..=1`).
-    pub fn eval(&self, value: f32) -> f32 {
-        if !value.is_finite() || value.abs() < 1e-6 {
-            return 0.0;
-        }
-        let v = value.clamp(-1.0, 1.0);
-        if v >= 0.0 {
-            v * self.positive_rad
-        } else {
-            -v * self.negative_rad
-        }
-    }
-}
+use super::spring::{BoneParamDriver, BoneSpringParams};
 
 fn default_true() -> bool {
     true
+}
+
+fn default_scale_one() -> Point {
+    [1.0, 1.0]
+}
+
+fn is_zero_point(p: &Point) -> bool {
+    p[0].abs() < 1e-6 && p[1].abs() < 1e-6
+}
+
+fn is_unit_scale(p: &Point) -> bool {
+    (p[0] - 1.0).abs() < 1e-6 && (p[1] - 1.0).abs() < 1e-6
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -161,9 +96,15 @@ pub struct TreeBone {
     /// Per-bone spring physics tuning when `dynamic` is enabled.
     #[serde(default)]
     pub spring: BoneSpringParams,
-    /// Optional Live2D parameter driving this bone's local rotation.
+    /// Optional Live2D parameter driving this bone's local rotation/translation/scale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub driver: Option<BoneParamDriver>,
+    /// Authored local 2D translation delta relative to bind head, in canvas pixels.
+    #[serde(default, skip_serializing_if = "is_zero_point")]
+    pub translation: Point,
+    /// Authored bone-local `[along, across]` scale relative to bind pose.
+    #[serde(default = "default_scale_one", skip_serializing_if = "is_unit_scale")]
+    pub scale: Point,
 }
 
 impl TreeBone {
@@ -181,6 +122,8 @@ impl TreeBone {
             anchor: BoneAnchor::None,
             spring: BoneSpringParams::default(),
             driver: None,
+            translation: [0.0, 0.0],
+            scale: [1.0, 1.0],
         }
     }
     pub fn clamp(&self, a: f32) -> f32 {
@@ -199,6 +142,8 @@ impl TreeBone {
             && (0.0..=10000.0).contains(&self.radius)
             && self.spring.valid()
             && self.driver.as_ref().is_none_or(BoneParamDriver::valid)
+            && valid_point(self.translation)
+            && self.scale.iter().all(|s| s.is_finite() && (0.2..=3.0).contains(s))
     }
 }
 
@@ -377,26 +322,65 @@ pub struct BoneProjection {
     pub rest_axis: Point,
     pub along_scale: f32,
     pub across_scale: f32,
-    /// Positive camera-facing depth in canvas pixels, used for draw ordering.
+    /// Projective width taper from head (`-taper/2`) to tail (`+taper/2`) so a forward-reaching
+    /// segment visibly widens closer to the camera (2.5D trapezoidal perspective).
+    pub across_taper: f32,
+    /// Positive camera-facing depth in canvas pixels, used for draw ordering & self-shadow.
     pub depth: f32,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BoneTransform {
     pub rest_head: Point,
     pub head: Point,
     pub tail: Point,
     /// Global delta from bind orientation, not the rest orientation itself.
     pub angle: f32,
+    /// Unit vector along the rest bone (`tail - head`), used for bone-local scale/stretch.
+    pub rest_axis: Point,
+    /// Bone-local `[along, across]` scale multiplier (`[1.0, 1.0]` = rigid).
+    pub scale: Point,
     pub projection: Option<BoneProjection>,
 }
+
+impl Default for BoneTransform {
+    fn default() -> Self {
+        Self {
+            rest_head: [0.0, 0.0],
+            head: [0.0, 0.0],
+            tail: [0.0, 0.0],
+            angle: 0.0,
+            rest_axis: [0.0, 1.0],
+            scale: [1.0, 1.0],
+            projection: None,
+        }
+    }
+}
+
 impl BoneTransform {
+    #[inline]
+    pub fn is_unit_scale(self) -> bool {
+        (self.scale[0] - 1.0).abs() < 1e-6 && (self.scale[1] - 1.0).abs() < 1e-6
+    }
+
     pub fn transform_vector(self, v: Point) -> Point {
         let v = if let Some(projection) = self.projection {
             let axis = projection.rest_axis;
             let normal = [-axis[1], axis[0]];
-            add(mul(axis, dot(v, axis) * projection.along_scale),
-                mul(normal, dot(v, normal) * projection.across_scale))
+            add(
+                mul(axis, dot(v, axis) * projection.along_scale * self.scale[0]),
+                mul(
+                    normal,
+                    dot(v, normal) * projection.across_scale * self.scale[1],
+                ),
+            )
+        } else if !self.is_unit_scale() {
+            let axis = self.rest_axis;
+            let normal = [-axis[1], axis[0]];
+            add(
+                mul(axis, dot(v, axis) * self.scale[0]),
+                mul(normal, dot(v, normal) * self.scale[1]),
+            )
         } else {
             v
         };
@@ -412,10 +396,24 @@ pub type SkeletonPose = Vec<BoneTransform>;
 /// Topological forward kinematics; child offsets are carried by their parent even
 /// when the authored head is not coincident with the parent's tail.
 pub fn forward(rig: &SkeletonRig, angles: &[f32], out: &mut SkeletonPose) {
+    forward_extended(rig, angles, &[], &[], out);
+}
+
+/// Extended topological forward kinematics supporting per-bone local 2D translations
+/// and `[along, across]` squash/stretch scales.
+pub fn forward_extended(
+    rig: &SkeletonRig,
+    angles: &[f32],
+    translations: &[Point],
+    scales: &[Point],
+    out: &mut SkeletonPose,
+) {
     fn visit(
         i: usize,
         rig: &SkeletonRig,
         angles: &[f32],
+        translations: &[Point],
+        scales: &[Point],
         out: &mut SkeletonPose,
         visited: &mut [bool; MAX_TREE_BONES],
     ) {
@@ -424,18 +422,30 @@ pub fn forward(rig: &SkeletonRig, angles: &[f32], out: &mut SkeletonPose) {
         }
         let bone = &rig.bones[i];
         let parent = bone.parent.map(|p| {
-            visit(p, rig, angles, out, visited);
+            visit(p, rig, angles, translations, scales, out, visited);
             out[p]
         });
-        let head = parent.map_or(bone.head, |p| p.transform(bone.head));
+        let local_tr = translations
+            .get(i)
+            .copied()
+            .unwrap_or(bone.translation);
+        let local_sc = scales.get(i).copied().unwrap_or(bone.scale);
+        let sc = [local_sc[0].clamp(0.25, 3.0), local_sc[1].clamp(0.25, 3.0)];
+        let authored_head = add(bone.head, local_tr);
+        let head = parent.map_or(authored_head, |p| p.transform(authored_head));
         let angle = parent.map_or(0.0, |p| p.angle)
             + bone.clamp(angles.get(i).copied().unwrap_or(bone.rotation));
-        let tail = add(head, rotate(sub(bone.tail, bone.head), angle));
+        let rest_vec = sub(bone.tail, bone.head);
+        let rest_len = length(rest_vec).max(1e-4);
+        let rest_axis = mul(rest_vec, 1.0 / rest_len);
+        let tail = add(head, rotate(mul(rest_vec, sc[0]), angle));
         out[i] = BoneTransform {
             rest_head: bone.head,
             head,
             tail,
             angle,
+            rest_axis,
+            scale: sc,
             projection: None,
         };
         visited[i] = true;
@@ -444,7 +454,7 @@ pub fn forward(rig: &SkeletonRig, angles: &[f32], out: &mut SkeletonPose) {
     out.resize(rig.bones.len(), BoneTransform::default());
     let mut visited = [false; MAX_TREE_BONES];
     for i in 0..rig.bones.len() {
-        visit(i, rig, angles, out, &mut visited);
+        visit(i, rig, angles, translations, scales, out, &mut visited);
     }
 }
 
@@ -471,5 +481,24 @@ mod tests {
         assert!(length(sub(p[1].head, p[2].head)) < 1e-4);
         r.bones[0].parent = Some(2);
         assert!(!r.valid());
+    }
+
+    #[test]
+    fn forward_extended_keeps_child_glued_to_stretched_parent() {
+        let mut r = SkeletonRig::default();
+        r.bones
+            .push(TreeBone::new("p".into(), None, [10., 20.], [10., 120.]));
+        r.bones
+            .push(TreeBone::new("c".into(), Some(0), [10., 120.], [10., 200.]));
+        let mut pose = vec![];
+        forward_extended(
+            &r,
+            &[0.3, -0.2],
+            &[[4.0, -3.0], [0.0, 0.0]],
+            &[[1.15, 0.93], [1.0, 1.0]],
+            &mut pose,
+        );
+        assert!(length(sub(pose[0].tail, pose[1].head)) < 1e-4);
+        assert!((length(sub(pose[0].tail, pose[0].head)) - 115.0).abs() < 1e-3);
     }
 }

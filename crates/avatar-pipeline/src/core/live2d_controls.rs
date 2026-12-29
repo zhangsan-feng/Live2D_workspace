@@ -28,6 +28,11 @@ impl AppController {
         self.select_motion_for_revision(None, index);
     }
 
+    pub fn live2d_motion_clock(&self) -> Option<[f32; 2]> {
+        let scene = self.scene.try_lock().ok()?;
+        Some(scene.live2d.motion_clock)
+    }
+
     pub fn select_motion_for_revision(&self, revision: Option<u64>, index: usize) -> bool {
         if let Ok(mut guard) = self.scene.lock() {
             if revision.is_some_and(|r| r != guard.live2d.model_revision) {
@@ -39,6 +44,11 @@ impl AppController {
             self.invalidate_parameter_edit();
             guard.live2d.input.reset_tracking();
             guard.live2d.active_motion_index = index;
+            guard.live2d.motion_request = guard.live2d.motion_request.wrapping_add(1);
+            guard.live2d.motion_clock = [0.; 2];
+            guard.live2d.active_vowel = None;
+            guard.live2d.hand_gesture_l = None;
+            guard.live2d.hand_gesture_r = None;
             guard.live2d.tracking_mode = Live2DTrackingMode::Demo;
             guard.live2d.motion_playing = true;
         }
@@ -281,9 +291,15 @@ impl AppController {
     }
 
     pub fn update_physics_config(&self, f: impl FnOnce(&mut Live2DPhysicsConfig)) {
-        if let Ok(mut guard) = self.scene.lock() {
-            f(&mut guard.live2d.physics);
+        let Ok(mut guard) = self.scene.lock() else { return };
+        let mut next = guard.live2d.physics.clone();
+        f(&mut next);
+        let strengths = [next.head_rebound, next.body_rebound, next.limb_rebound];
+        if next == guard.live2d.physics || strengths.iter().any(|v| !(0.0..=1.0).contains(v)) {
+            return;
         }
+        guard.live2d.physics = next;
+        drop(guard);
         self.publish_events(&[PipelineTopic::Physics]);
         self.wake_gpu();
     }

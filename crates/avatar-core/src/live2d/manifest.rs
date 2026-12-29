@@ -102,6 +102,14 @@ pub struct PartMeta {
     pub follow_body: f32,
     pub hair_mode: Option<String>,
     pub swing: Option<TwintailSwing>,
+    /// Optional explicit multi-pose arm slot (`"down"`, `"raised"`, `"chest"`).
+    /// Auto-detected from part ID (`arm_*_up*`, `arm_*_chest*`, etc.) when omitted.
+    pub arm_pose: Option<String>,
+    /// Optional canvas-space wrist anchor `[x, y]` on swapped raised/chest arm art
+    /// for mounting a live 16-bone 3D hand.
+    pub wrist_anchor: Option<[f32; 2]>,
+    /// Optional unit direction `[dx, dy]` of the hand at `wrist_anchor` (defaults to `[0, -1]`).
+    pub wrist_dir: Option<[f32; 2]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -449,6 +457,10 @@ pub struct RigCapabilities {
     pub hand_gestures_r: bool,
     pub hand_gestures_l: bool,
     pub has_hand_peace: bool,
+    pub arm_poses_r: bool,
+    pub arm_poses_l: bool,
+    pub has_arm_chest_r: bool,
+    pub has_arm_chest_l: bool,
 }
 
 /// Parsed and validated Live2D character rig manifest (normalized to pixel coordinates).

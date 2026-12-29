@@ -1,6 +1,7 @@
 //! Top-level Live2D CPU deformer state producing flat GPU-ready vertices and draw items.
 
 pub mod anchors;
+pub mod arm_pose;
 mod attachments;
 mod bone_skin;
 mod eye_gaze;
@@ -8,6 +9,10 @@ pub mod kinematics;
 pub mod part_deform;
 mod part_deform_head;
 mod shared_skin;
+
+pub use arm_pose::{
+    ArmDepthShadow, ArmPoseSlot, classify_arm_pose_part, populate_arm_pose_capabilities,
+};
 
 use std::collections::HashMap;
 
@@ -60,6 +65,14 @@ pub struct Live2DDrawItem {
     pub is_face_base: bool,
     pub is_fringe_last: bool,
     pub is_main_fringe: bool,
+    /// When `Some(0)` (Right) or `Some(1)` (Left), attaches a 16-bone 3D cel-shaded hand
+    /// at this draw-order slot.
+    pub hand3d_side: Option<u8>,
+    /// `true` for split 2D `hand_*` strips (hidden and replaced by the 3D hand);
+    /// `false` for wrist-clipped unsplit `arm_*` layers (drawn first, then 3D hand right after).
+    pub hand3d_replace: bool,
+    /// `0=none, 1=R upper receiver, 2=L upper receiver, 3=R forearm caster, 4=L forearm caster`.
+    pub arm_shadow_role: u8,
 }
 
 /// Complete deformed frame snapshot ready for `Pipeline2D` upload.
@@ -75,6 +88,10 @@ pub struct Live2DFrameOutput {
     pub bangs_shadow_offset: [f32; 2],
     pub bangs_shadow_alpha: f32,
     pub bangs_shadow_color: [f32; 3],
+    /// Live wrist-anchored 3D hand placements (`[0] = Right`, `[1] = Left`).
+    pub hand3d: [Option<super::hand3d::Hand3DPlacement>; 2],
+    /// Dynamic 2.5D forearm-over-upper-arm depth shadow parameters.
+    pub arm_shadow: ArmDepthShadow,
 }
 
 struct RuntimeDeformer {
@@ -117,6 +134,13 @@ pub struct Live2DDeformState {
     total_vertices: usize,
     shared_skin_cache: shared_skin::SkinCache,
     last_anchor_frames: shared_skin::SkeletonAnchorFrames,
+    /// Cached `(gesture, arm_lift, wrist_twist)` for `[Right, Left]` from `evaluate`.
+    last_hand_drive: [(f32, f32, f32); 2],
+    /// Smoothed 2D-rest (`0.0`) -> 3D-active (`1.0`) hand blend for `[Right, Left]`.
+    hand3d_blend: [f32; 2],
+    arm_pose: arm_pose::ArmPoseSwapState,
+    last_eval_time: Option<f32>,
+    last_eval_dt: f32,
 }
 
 impl Live2DDeformState {
@@ -390,6 +414,7 @@ impl Live2DDeformState {
         manifest.blends.shrink_to_fit();
         manifest.head9axis = None;
 
+        let arm_pose = arm_pose::ArmPoseSwapState::from_parts(&manifest.parts);
         Self {
             manifest,
             anchors,
@@ -408,6 +433,11 @@ impl Live2DDeformState {
             total_vertices,
             shared_skin_cache: Default::default(),
             last_anchor_frames: Default::default(),
+            last_hand_drive: [(0.0, 0.0, 0.0); 2],
+            hand3d_blend: [0.0, 0.0],
+            arm_pose,
+            last_eval_time: None,
+            last_eval_dt: 1.0 / 60.0,
         }
     }
 
@@ -469,6 +499,11 @@ impl Live2DDeformState {
 
     /// Visible geometry whose positions depend on time even with unchanged parameters.
     pub fn has_time_animated_geometry(&self) -> bool {
+        if self.arm_pose.is_transitioning()
+            || self.hand3d_blend.iter().any(|&b| b > 0.005 && b < 0.995)
+        {
+            return true;
+        }
         self.parts.iter().any(|part| {
             part.meta.visible
                 && part.live_opacity > 0.001
@@ -486,11 +521,36 @@ impl Live2DDeformState {
         out: &mut Live2DFrameOutput,
     ) {
         // Sync visibility with hand gesture switching + user hidden layers.
-        let gesture_r = params.get("ParamHandRGesture").round().clamp(0.0, 4.0) as u8;
-        let gesture_l = params.get("ParamHandLGesture").round().clamp(0.0, 4.0) as u8;
+        let gesture_r_f = params.get("ParamHandRGesture").clamp(0.0, 4.0);
+        let gesture_l_f = params.get("ParamHandLGesture").clamp(0.0, 4.0);
+        let gesture_r = gesture_r_f.round() as u8;
+        let gesture_l = gesture_l_f.round() as u8;
+        self.last_eval_dt = match self.last_eval_time {
+            Some(prev) if time_secs > prev => (time_secs - prev).clamp(1.0 / 240.0, 0.05),
+            _ => 1.0 / 60.0,
+        };
+        self.last_eval_time = Some(time_secs);
+        self.last_hand_drive = [
+            (gesture_r_f, params.get("ParamArmR"), params.get("ParamWristR")),
+            (gesture_l_f, params.get("ParamArmL"), params.get("ParamWristL")),
+        ];
+        // Keep the open 2D hand as a fallback for rigs without articulated hands.
+        if params.get("ParamChestHeart") > 0.5 {
+            for drive in &mut self.last_hand_drive {
+                drive.0 = 5.;
+            }
+        }
+        let tears = params.get("ParamTears").clamp(0., 1.);
+        out.hand3d = [None, None];
+        out.arm_shadow = ArmDepthShadow::default();
         for (idx, part) in self.parts.iter_mut().enumerate() {
             let authored_vis = self.manifest.parts[idx].visible;
-            part.meta.visible = authored_vis && !hidden_layers.iter().any(|h| h == &part.meta.id);
+            let tear = matches!(part.meta.id.as_str(), "eye_R_tear" | "eye_L_tear");
+            part.meta.visible = (authored_vis || (tear && tears > 0.004))
+                && !hidden_layers.iter().any(|h| h == &part.meta.id);
+            if tear && !authored_vis {
+                part.meta.opacity = self.manifest.parts[idx].opacity * tears;
+            }
         }
         if self.manifest.capabilities.hand_gestures_r || self.manifest.capabilities.hand_gestures_l
         {
@@ -511,6 +571,7 @@ impl Live2DDeformState {
                 }
             }
         }
+        self.arm_pose.step_and_visibility(params, self.last_eval_dt, hidden_layers, &mut self.parts);
 
         let turn_on = head9axis_enabled && self.manifest.capabilities.head9axis;
 
@@ -632,12 +693,8 @@ impl Live2DDeformState {
             } else {
                 (params, &kin)
             };
-            let suppress_arm_ffd = self
-                .shared_skin_cache
-                .part_suppresses_arm_ffd
-                .get(idx)
-                .copied()
-                .unwrap_or(false);
+            let suppress_arm_ffd = self.arm_pose.is_alt_part(idx)
+                || self.shared_skin_cache.part_suppresses_arm_ffd.get(idx).copied().unwrap_or(false);
             let arm_frame = self.shared_skin_cache.part_arm_roots.get(idx).copied().flatten()
                 .and_then(|root| self.last_anchor_frames.arms.get(root).copied());
             deform_single_part(
@@ -650,11 +707,13 @@ impl Live2DDeformState {
                 grip_vis,
                 suppress_arm_ffd,
                 arm_frame,
+                self.shared_skin_cache.part_shoulder_attachments.get(idx).copied().flatten(),
             );
         }
 
         self.apply_grips(&kin);
         self.apply_glues(params);
+        self.arm_pose.apply_opacity_and_sway(params, kin.body_shift, &mut self.parts);
 
         // Pack vertices into a single flat buffer & build draw list.
         out.canvas_width = self.manifest.canvas_width;
@@ -717,6 +776,9 @@ impl Live2DDeformState {
                 is_fringe_last: last_fringe == Some(idx),
                 is_main_fringe: part.meta.id == "hair_bangs"
                     || part.meta.id.starts_with("hair_bangs_"),
+                hand3d_side: classify_hand_part(&part.meta.id).map(|(is_l, _)| u8::from(is_l)),
+                hand3d_replace: classify_hand_part(&part.meta.id).is_some(),
+                arm_shadow_role: 0,
             });
         }
 

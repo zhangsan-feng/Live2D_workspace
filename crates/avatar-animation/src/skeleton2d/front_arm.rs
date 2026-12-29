@@ -1,28 +1,8 @@
-//! 2.5D sagittal arm projection. Solve in depth and project only after physical
-//! FK/IK and springs have run. No change to authored joint lengths or other limbs.
+//! 2.5D oblique-sagittal forward arm projection with trapezoidal camera perspective.
+//! Upper arm stays below horizontal (`<= 48 deg` forward pitch, subtle `<= 24 deg` rib clearance)
+//! so it never crushes at 90 deg; forearm hinges forward-and-upward in 3D space with genuine
+//! mid-lift foreshortening and perspective taper instead of sweeping sideways like a 2D windmill.
 use avatar_core::live2d::{params::Live2DParams, skeleton2d::*};
-
-#[derive(Clone, Copy, Default)]
-struct Joint {
-    x: f32,
-    y: f32,
-    z: f32,
-}
-impl Joint {
-    fn add(self, v: Self) -> Self {
-        Self {
-            x: self.x + v.x,
-            y: self.y + v.y,
-            z: self.z + v.z,
-        }
-    }
-    fn scale(self, camera: f32) -> f32 {
-        (camera / (camera - self.z).max(camera * 0.6)).clamp(0.85, 1.35)
-    }
-    fn project(self, shoulder: Point, camera: f32) -> Point {
-        add(shoulder, mul([self.x, self.y], self.scale(camera)))
-    }
-}
 
 fn driver_is(bone: &TreeBone, name: &str) -> bool {
     bone.driver.as_ref().is_some_and(|d| d.param == name)
@@ -45,32 +25,12 @@ fn is_descendant(rig: &SkeletonRig, mut i: usize, root: usize) -> bool {
     false
 }
 
-/// Rotate a downward segment in the sagittal plane. A small lateral pole keeps
-/// the projection non-degenerate at 90 degrees; the limb primarily moves in Z.
-fn segment(rest: Point, elevation: f32, x: f32, pole: f32) -> Joint {
-    let len = length(rest);
-    let lateral = x.clamp(-0.8 * len, 0.8 * len);
-    let sagittal = (len * len - lateral * lateral).max(0.0).sqrt();
-    let (s, c) = elevation.sin_cos();
-    // A tiny oblique view component avoids a perfectly edge-on segment.
-    let x = lateral + pole * sagittal * s;
-    let direction = if rest[1] < 0.0 { -1.0 } else { 1.0 };
-    let y = sagittal * c * direction;
-    let z = sagittal * s * direction;
-    let norm = (x * x + y * y + z * z).sqrt().max(0.001);
-    let k = len / norm;
-    Joint {
-        x: x * k,
-        y: y * k,
-        z: z * k,
-    }
-}
-
 fn projected_bone(
     bone: &TreeBone,
     head: Point,
     tail: Point,
     across: f32,
+    across_taper: f32,
     depth: f32,
 ) -> BoneTransform {
     let rest = sub(bone.tail, bone.head);
@@ -81,10 +41,13 @@ fn projected_bone(
         head,
         tail,
         angle: angle_between(rest, delta),
+        rest_axis: mul(rest, 1.0 / len),
+        scale: [1.0, 1.0],
         projection: Some(BoneProjection {
             rest_axis: mul(rest, 1.0 / len),
             along_scale: length(delta) / len,
             across_scale: across,
+            across_taper,
             depth,
         }),
     }
@@ -111,7 +74,8 @@ fn project_arm(
     // positive input lifts in front of the body instead of circling sideways.
     let lift = a.max(0.0);
     let flex = e.max(0.0);
-    if lift < 1e-5 && flex < 1e-5 {
+    let heart = params.get("ParamChestHeart").clamp(0., 1.);
+    if lift < 1e-5 && flex < 1e-5 && heart < 1e-5 {
         return;
     }
     let side = if left { 1.0 } else { -1.0 };
@@ -131,51 +95,160 @@ fn project_arm(
         return;
     }
     let shoulder = old_upper.head;
-    // In the side view, 0 = hanging, 90 = straight forward, 180 = raised up.
-    // Elbow flex raises the forearm relative to the upper arm, not across the chest in 2D.
-    let upper_elev = lift * 105.0f32.to_radians();
-    let lower_elev =
-        (upper_elev + flex * 115.0f32.to_radians() + e.min(0.0) * 25.0f32.to_radians())
-            .clamp(0.0, 170.0f32.to_radians());
-    let upper_x = base_upper[0] * (1.0 - 0.38 * lift);
-    // As the elbow bends, guide the wrist slightly toward the face. Keep this
-    // independent of the two-dimensional shoulder swing.
-    let lower_x = base_lower[0] * (1.0 - 0.82 * flex) - side * lower_len * 0.25 * flex;
-    let upper_3 = segment(base_upper, upper_elev, upper_x, side * 0.11);
-    let lower_3 = segment(base_lower, lower_elev, lower_x, -side * 0.10);
-    let elbow_3 = upper_3;
-    let wrist_3 = elbow_3.add(lower_3);
+    let smooth = |t: f32| {
+        let s = t.clamp(0.0, 1.0);
+        s * s * (3.0 - 2.0 * s)
+    };
+    let lift_s = smooth(lift);
+    let flex_s = smooth(flex);
+
+    // 1. Upper arm: genuine forward tilt (`<= 48 deg` -> `cos >= 0.67`, NEVER crosses 90 deg)
+    //    with only a gentle natural rib clearance (`<= 24 deg`, NOT a 62 deg sideways wing!).
+    let outward_sign = -side;
+    let upper_abduct = outward_sign * (lift * 18.0 + lift_s * 6.0).to_radians();
+    let upper_pitch = (lift * 38.0 + lift_s * 10.0).to_radians();
+    let upper_dir_2d = rotate(mul(base_upper, 1.0 / upper_len), upper_abduct);
+    let upper_xy = upper_len * upper_pitch.cos();
+    let elbow_3 = [
+        upper_dir_2d[0] * upper_xy,
+        upper_dir_2d[1] * upper_xy,
+        upper_len * upper_pitch.sin(),
+    ];
+
+    // Pinhole camera model for natural near-is-wider 2.5D perspective.
     let camera = (upper_len + lower_len) * 3.4;
-    let elbow_pt = elbow_3.project(shoulder, camera);
-    let wrist_pt = wrist_3.project(shoulder, camera);
-    let upper_depth = elbow_3.z * 0.5;
-    let lower_depth = (elbow_3.z + wrist_3.z) * 0.5;
+    let persp = |z: f32| (camera / (camera - z).max(camera * 0.58)).clamp(0.95, 1.28);
+    let elbow_persp = persp(elbow_3[2]);
+    let elbow_pt = add(shoulder, mul([elbow_3[0], elbow_3[1]], elbow_persp));
+    let upper_across = (1.0 + (elbow_persp - 1.0) * 0.55).clamp(1.0, 1.12);
+    let upper_taper = ((elbow_persp - 1.0) * 1.15).clamp(0.0, 0.16);
+
+    // 2. Forearm: oblique-sagittal 3D forward flexion!
+    //    Swings FORWARD toward camera (`+Z`) through horizontal (`elev ≈ 90 deg`, cleanly
+    //    foreshortened to `~0.52..0.58` with an oblique `~24 deg` azimuth to avoid 0-length collapse),
+    //    then rises cleanly UP in front of the shoulder/chest — never circling out wide to the side.
+    let rest_lower_u = mul(base_lower, 1.0 / lower_len);
+    // Keep elevation linear in `flex` (avoiding double S-curve velocity spike on top of
+    // MotionEase::Smooth right as the forearm passes horizontal `elev ≈ 90 deg`).
+    let elev = (upper_pitch * 0.56
+        + (flex * 144.0 + e.min(0.0) * 20.0)
+            .clamp(-20.0, 152.0)
+            .to_radians())
+    .clamp(-20.0f32.to_radians(), 160.0f32.to_radians());
+    let (s_el, c_el) = elev.sin_cos();
+
+    // Gentle oblique outward bias during forward transit keeps elbow/forearm visually legible
+    // and keeps wrist-tip angular velocity buttery-smooth across `elev = 90 deg`.
+    let active_t = smooth(lift.max(flex) / 0.28);
+    let lat_x = rest_lower_u[0] * (1.0 - 0.68 * active_t)
+        + side * s_el * (0.48 - 0.10 * lift_s)
+        - side * 0.08 * flex_s * (1.0 - c_el.max(0.0));
+    let fwd_y =
+        rest_lower_u[1].signum().max(0.0) * c_el + (1.0 - active_t) * (rest_lower_u[1] - c_el);
+    let fwd_z = s_el * 0.92;
+    let d_len = (lat_x * lat_x + fwd_y * fwd_y + fwd_z * fwd_z)
+        .sqrt()
+        .max(1e-4);
+    let lower_3 = [
+        lower_len * lat_x / d_len,
+        lower_len * fwd_y / d_len,
+        lower_len * fwd_z / d_len,
+    ];
+    let wrist_3 = [
+        elbow_3[0] + lower_3[0],
+        elbow_3[1] + lower_3[1],
+        elbow_3[2] + lower_3[2],
+    ];
+    let wrist_persp = persp(wrist_3[2]);
+    let wrist_pt = add(shoulder, mul([wrist_3[0], wrist_3[1]], wrist_persp));
+    let lower_across = (1.0 + ((elbow_persp + wrist_persp) * 0.5 - 1.0) * 0.65).clamp(1.0, 1.15);
+    let lower_taper = ((wrist_persp / elbow_persp - 1.0) * 1.45).clamp(-0.08, 0.22);
+
+    // 3. Chest heart (`ParamChestHeart`): lift straight FORWARD & UPWARD along a 3D `+Z` arc
+    //    toward the chest center instead of sweeping sideways in a flat 2D XY circle, while
+    //    landing on the exact mirrored heart target at `heart = 1.0`.
+    let mut elbow_pt = elbow_pt;
+    let mut wrist_pt = wrist_pt;
+    let mut wrist_z = wrist_3[2];
+    let mut lower_taper = lower_taper;
+    if heart > 0.0 {
+        let other = if left { "ParamArmR" } else { "ParamArmL" };
+        if let Some(peer) = rig.bones.iter().position(|b| driver_is(b, other)) {
+            let center = mul(add(shoulder, pose[peer].head), 0.5);
+            let target = add(center, [side * hand_len * 0.48, upper_len * 0.55]);
+            let pole = add(shoulder, [side * upper_len * 0.31, upper_len * 0.92]);
+            let hs = smooth(heart);
+            elbow_pt = add(elbow_pt, mul(sub(pole, elbow_pt), hs));
+            // 3D forward arc: mid-lift (`heart ≈ 0.5`) bulges smoothly toward the camera (`+Z`)
+            // with slight perspective lift instead of swinging wide in the 2D XY plane.
+            let arc_z = (heart * std::f32::consts::PI).sin() * lower_len * 0.52;
+            let raw_wrist = add(wrist_pt, mul(sub(target, wrist_pt), hs));
+            let chest_z = upper_len * 0.72 * hs + arc_z;
+            wrist_z = wrist_z + (chest_z - wrist_z) * hs;
+            let mid_scale = 1.0 + (arc_z / camera) * 0.22;
+            let mid_offset = mul(sub(raw_wrist, elbow_pt), mid_scale);
+            wrist_pt = add(elbow_pt, mid_offset);
+            // At `heart = 1.0`, `arc_z == 0` -> `wrist_pt == target` exactly.
+            let heart_persp = persp(wrist_z);
+            lower_taper = lower_taper
+                .max(((heart_persp / elbow_persp - 1.0) * 1.40).clamp(0.0, 0.22) * hs);
+        }
+    }
+    let upper_z = elbow_3[2];
+    let upper_depth = upper_z * 0.5;
+    let lower_depth = (upper_z + wrist_z) * 0.5;
     pose[upper] = projected_bone(
         &rig.bones[upper],
         shoulder,
         elbow_pt,
-        elbow_3.scale(camera),
+        upper_across,
+        upper_taper,
         upper_depth,
     );
     pose[lower] = projected_bone(
         &rig.bones[lower],
         elbow_pt,
         wrist_pt,
-        wrist_3.scale(camera),
+        lower_across,
+        lower_taper,
         lower_depth,
     );
-    // The palm follows the forearm and keeps its own limited wrist rotation.
-    // Preserve a readable palm silhouette rather than flattening it to zero at edge-on.
-    let lower_dir = sub(wrist_pt, elbow_pt);
-    let lower_dir = mul(lower_dir, 1.0 / length(lower_dir).max(0.001));
+
+    // Project the palm in the same 3D space as the forearm (rather than normalizing the
+    // foreshortened 2D forearm vector, which amplified angular velocity near `elev = 90 deg`).
+    // This gives true 2.5D hand foreshortening during forward transit and buttery-smooth motion.
     let bind_bend = angle_between(base_lower, base_hand);
     let wrist_delta =
         old_hand.angle - old_lower.angle - (authored[hand].angle - authored[lower].angle);
-    let hand_angle = (bind_bend + wrist_delta).clamp(-42.0f32.to_radians(), 42.0f32.to_radians());
-    let across = wrist_3.scale(camera);
-    let hand_size = hand_len * (0.58 + 0.42 * lower_elev.cos().abs()) * across;
-    let hand_tip = add(wrist_pt, mul(rotate(lower_dir, hand_angle), hand_size));
-    pose[hand] = projected_bone(&rig.bones[hand], wrist_pt, hand_tip, across, wrist_3.z);
+    let hand_angle = (bind_bend + wrist_delta).clamp(-30.0f32.to_radians(), 30.0f32.to_radians());
+    let hand_persp = (1.0 + (persp(wrist_z) - 1.0) * 0.65).clamp(1.0, 1.16);
+    // Keep chest-heart fingertip meeting scale neutral (`1.0`) so left and right thumbs/index tips
+    // touch accurately at the chest centerline.
+    let heart_across = 1.00f32;
+    let hand_across = hand_persp + (heart_across - hand_persp) * smooth(heart);
+    let lower_2d_vec = sub(wrist_pt, elbow_pt);
+    let lower_2d_len = length(lower_2d_vec).max(0.001);
+    let lower_dir = mul(lower_2d_vec, 1.0 / lower_2d_len);
+    // True 3D hand projection (no 2D renormalization across `elev = 90 deg` so tip velocity
+    // stays completely smooth and foreshortens naturally alongside the forearm).
+    let hand_3d_xy = rotate([lower_3[0] / lower_len, lower_3[1] / lower_len], hand_angle);
+    let mut hand_offset = mul(hand_3d_xy, hand_len * hand_across);
+    if heart > 0.0 {
+        let hs = smooth(heart);
+        let h_palm = rotate(lower_dir, hand_angle);
+        let turn = angle_between(h_palm, [-side * 0.13, -1.]);
+        let heart_offset = mul(rotate(h_palm, turn), hand_len * hand_across);
+        hand_offset = add(mul(hand_offset, 1.0 - hs), mul(heart_offset, hs));
+    }
+    let hand_tip = add(wrist_pt, hand_offset);
+    pose[hand] = projected_bone(
+        &rig.bones[hand],
+        wrist_pt,
+        hand_tip,
+        hand_across,
+        0.0,
+        wrist_z,
+    );
     // Attached sleeve pendulums keep their simulated relative joint angle;
     // only their attachment points follow the projected arm. No skirt or hair
     // branch is visited by this traversal.
@@ -203,12 +276,17 @@ fn project_arm(
             let local = old[i].angle - old[parent].angle;
             let angle = pose[parent].angle + local;
             let head = pose[parent].transform(b.head);
-            let tail = add(head, rotate(sub(b.tail, b.head), angle));
+            let rest_vec = sub(b.tail, b.head);
+            let rest_len = length(rest_vec).max(1e-4);
+            let sc = old[i].scale;
+            let tail = add(head, rotate(mul(rest_vec, sc[0]), angle));
             pose[i] = BoneTransform {
                 rest_head: b.head,
                 head,
                 tail,
                 angle,
+                rest_axis: mul(rest_vec, 1.0 / rest_len),
+                scale: sc,
                 projection: None,
             };
             ready[i] = true;
@@ -308,20 +386,43 @@ mod tests {
                     );
                     assert!(pose[i].tail.iter().all(|p| p.is_finite()));
                 }
+                if step == 58 {
+                    // Mid-lift forearm passes forward toward camera with unmistakable foreshortening
+                    // and trapezoidal near-is-wider perspective (never crushed below 0.42).
+                    let lower = pose[1].projection.unwrap();
+                    assert!(
+                        (0.42..0.78).contains(&lower.along_scale),
+                        "mid-lift forearm should foreshorten forward: {}",
+                        lower.along_scale
+                    );
+                    assert!(
+                        lower.across_taper > 0.02,
+                        "forward-reaching forearm should have positive trapezoidal taper: {}",
+                        lower.across_taper
+                    );
+                }
                 if step == 85 {
                     let upper = pose[0].projection.unwrap();
                     assert!(
-                        upper.along_scale < 0.5,
-                        "front lift must foreshorten the upper arm"
-                    );
-                    assert!(upper.across_scale > 1.0 && upper.depth > 30.0);
-                    assert!(
-                        pose[0].tail[0].abs() < 35.0,
-                        "elbow must not swing sideways"
+                        (0.60..0.88).contains(&upper.along_scale),
+                        "forward-tilted upper arm should foreshorten cleanly without crushing: {}",
+                        upper.along_scale
                     );
                     assert!(
-                        pose[2].head[1] < pose[0].head[1],
-                        "wrist should lift above shoulder"
+                        upper.across_scale > 1.0
+                            && upper.across_scale <= 1.15
+                            && upper.depth > 25.0
+                    );
+                    assert!(
+                        (20.0..75.0).contains(&(pose[0].tail[0] * side)),
+                        "elbow should clear ribs gracefully without swinging wide sideways: {}",
+                        pose[0].tail[0]
+                    );
+                    assert!(
+                        pose[2].head[1] < pose[0].head[1] + 25.0,
+                        "wrist should lift cleanly to shoulder/face height: wrist_y={} shoulder_y={}",
+                        pose[2].head[1],
+                        pose[0].head[1]
                     );
                 }
             }

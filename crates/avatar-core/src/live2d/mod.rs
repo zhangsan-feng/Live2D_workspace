@@ -3,6 +3,7 @@
 pub mod bones;
 pub mod deformer;
 pub mod grip_glue;
+pub mod hand3d;
 pub mod keyforms;
 pub mod manifest;
 pub mod math;

@@ -2,6 +2,7 @@
 mod core;
 pub mod motion3d;
 mod pose;
+mod rebound;
 pub mod skeleton2d;
 pub use core::Live2DRuntimeDriver;
 

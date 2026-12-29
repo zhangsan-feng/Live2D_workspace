@@ -241,6 +241,12 @@ fn build_edit(snap: &SkeletonEditorSnapshot, args: &Value) -> Result<SkeletonEdi
                     damping: opt_f32(args, "damping", base.damping)?,
                     wind: opt_f32(args, "wind", base.wind)?,
                     gravity: opt_f32(args, "gravity", base.gravity)?,
+                    inertia: opt_f32(args, "inertia", base.inertia)?,
+                    coupling: opt_f32(args, "coupling", base.coupling)?,
+                    stretch: opt_f32(args, "stretch", base.stretch)?,
+                    stretch_stiffness: opt_f32(args, "stretch_stiffness", base.stretch_stiffness)?,
+                    stretch_damping: opt_f32(args, "stretch_damping", base.stretch_damping)?,
+                    jelly_radius: opt_f32(args, "jelly_radius", base.jelly_radius)?,
                 },
             })
         }

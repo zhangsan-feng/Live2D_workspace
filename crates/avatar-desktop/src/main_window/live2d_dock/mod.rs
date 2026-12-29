@@ -132,7 +132,7 @@ pub fn right_dock(controller: AppController, ui: WorkbenchSignals) -> impl IntoE
                         dock_frame()
                             .flex_1()
                             .w_full()
-                            .min_h(px(180.0))
+                            .min_h(px(0.0))
                             .child(properties_panel(props_ctrl.clone(), ui)),
                     )
             },
@@ -174,7 +174,6 @@ fn dock_frame() -> View {
 fn properties_panel(controller: AppController, ui: WorkbenchSignals) -> impl IntoElement {
     let crumb_ctrl = controller.clone();
     let vp_ctrl = controller.clone();
-    let expr_ctrl = controller.clone();
     let track_ctrl = controller.clone();
     let bone_ctrl = controller.clone();
     let params_ctrl = controller.clone();
@@ -310,12 +309,6 @@ fn properties_panel(controller: AppController, ui: WorkbenchSignals) -> impl Int
                                     ui.live2d_inspector_tab.get() == Live2DInspectorTab::Viewport
                                 },
                                 move || viewport_tab::viewport_tab(vp_ctrl.clone(), ui),
-                            ))
-                            .child(when(
-                                move || {
-                                    ui.live2d_inspector_tab.get() == Live2DInspectorTab::Expression
-                                },
-                                move || live2d_sidebar::expression_tab(expr_ctrl.clone(), ui),
                             ))
                             .child(when(
                                 move || {

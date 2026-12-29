@@ -402,3 +402,169 @@ fn recreated_viewport_recovers_consumed_rig() {
     let _ = fs::remove_file(&png);
     let _ = fs::remove_dir(&dir);
 }
+
+#[test]
+fn live2d_renderer_draws_cel_shaded_3d_hand_pixels() {
+    use avatar_core::live2d::hand3d::{Hand3DPlacement, Hand3DSide};
+
+    let instance = wgpu::Instance::default();
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        power_preference: wgpu::PowerPreference::LowPower,
+        compatible_surface: None,
+        force_fallback_adapter: false,
+        ..Default::default()
+    })) else {
+        return;
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        label: Some("live2d_hand3d_smoke_device"),
+        ..Default::default()
+    }))
+    .expect("request wgpu device");
+
+    let json = r#"{
+        "schema": 2,
+        "modelName": "hand3d_smoke",
+        "displayName": "Hand3D",
+        "canvasWidth": 512,
+        "canvasHeight": 512,
+        "headPivot": [256, 256],
+        "neckPivot": [256, 360],
+        "eyeLCenter": [300, 240],
+        "eyeRCenter": [212, 240],
+        "mouthCenter": [256, 300],
+        "parts": [
+            {
+                "id": "hand_R",
+                "group": "arms",
+                "zIndex": 10,
+                "pivot": [40, 40],
+                "meshCols": 2,
+                "meshRows": 2,
+                "src": "./parts/hand_R.png",
+                "bounds": { "x": 8, "y": 8, "w": 80, "h": 80 }
+            }
+        ]
+    }"#;
+    let manifest = parse_rig_manifest_str(json, "hand3d").expect("parse manifest");
+    // Place the 2D hand strip in the top-left corner with warm skin so we can verify
+    // the 2D strip is completely replaced (top-left stays white) while the 3D hand renders center.
+    let rig = LoadedLive2DRig {
+        manifest: manifest.clone(),
+        textures: vec![solid_tex("hand_R", 8, 8, [246, 212, 198, 255])],
+        source_path: PathBuf::from("hand3d/rig.json"),
+    };
+    let ctx = EngineContext {
+        device: &device,
+        queue: &queue,
+    };
+    let format = wgpu::TextureFormat::Bgra8Unorm;
+    let target = OffscreenTarget::new(&ctx, "hand3d_smoke_target", 256, 256, format, false);
+
+    let mut deformer = Live2DDeformState::new(manifest);
+    let mut renderer = Live2DRenderer::new(&ctx, format);
+    renderer.upload_rig(
+        &ctx,
+        &rig,
+        deformer.static_indices(),
+        deformer.static_wire_indices(),
+    );
+
+    let mut frame = Live2DFrameOutput::default();
+    deformer.evaluate(&Live2DParams::default(), 0.25, true, &[], &mut frame);
+    assert_eq!(frame.draw_items.len(), 1);
+    assert_eq!(frame.draw_items[0].hand3d_side, Some(0));
+    frame.hand3d[0] = Some(Hand3DPlacement {
+        side: Hand3DSide::Right,
+        wrist: [256.0, 390.0],
+        dir: [0.0, -1.0],
+        hand_len: 260.0,
+        across_scale: 1.0,
+        gesture: 4.0, // Peace sign
+        arm_lift: 0.7,
+        wrist_twist: 0.1,
+        opacity: 1.0,
+        blend: 1.0,
+    });
+
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("hand3d_smoke_encoder"),
+    });
+    let surface = FrameSurface {
+        target: &target.color_view,
+        width: target.width,
+        height: target.height,
+        format,
+    };
+    renderer.render(
+        &ctx,
+        &mut encoder,
+        &surface,
+        wgpu::Color::WHITE,
+        1, // solid clear background
+        1.0,
+        [0.0, 0.0],
+        0.25,
+        [1.0, 1.0, 1.0, 1.0],
+        false,
+        true,
+        &frame,
+    );
+
+    let bytes_per_row = 256 * 4;
+    let readback = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("hand3d_smoke_readback"),
+        size: (bytes_per_row * 256) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_texture_to_buffer(
+        target.color_texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &readback,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bytes_per_row),
+                rows_per_image: Some(256),
+            },
+        },
+        wgpu::Extent3d {
+            width: 256,
+            height: 256,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit(Some(encoder.finish()));
+    let slice = readback.slice(..);
+    slice.map_async(wgpu::MapMode::Read, |_| {});
+    let _ = device.poll(wgpu::PollType::wait_indefinitely());
+
+    let mapped = slice.get_mapped_range().expect("map readback");
+    // Top-left corner (where the replaced 2D hand_R bounds lived) must remain pure white.
+    let corner_idx = (16 * 256 + 16) * 4;
+    assert_eq!(
+        &mapped[corner_idx..corner_idx + 4],
+        &[255, 255, 255, 255],
+        "replaced 2D hand strip in top-left corner must not be drawn"
+    );
+    // Bgra8Unorm -> px = [B, G, R, A]
+    let mut warm_skin_px = 0usize;
+    let mut ink_px = 0usize;
+    for px in mapped.chunks_exact(4) {
+        let (b, g, r) = (px[0], px[1], px[2]);
+        if r > 200 && g > 150 && r > b.saturating_add(12) {
+            warm_skin_px += 1;
+        }
+        if r < 195 && g < 160 && b < 160 {
+            ink_px += 1;
+        }
+    }
+    assert!(
+        warm_skin_px > 500,
+        "expected visible cel-shaded 3D hand skin pixels, got {warm_skin_px}"
+    );
+    assert!(
+        ink_px > 60,
+        "expected visible delicate anime ink outline pixels, got {ink_px}"
+    );
+}

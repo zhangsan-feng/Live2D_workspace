@@ -155,7 +155,7 @@ mod tests {
         let expr: DesktopSession =
             serde_json::from_str(r#"{"version":1,"layout":{"inspector_tab":"Expression"}}"#)
                 .unwrap();
-        assert_eq!(expr.layout.inspector_tab, Live2DInspectorTab::Expression);
+        assert_eq!(expr.layout.inspector_tab, Live2DInspectorTab::Motion);
         assert!(!expr.layout.library_open);
 
         let tracking: DesktopSession =

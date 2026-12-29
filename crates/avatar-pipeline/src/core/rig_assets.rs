@@ -63,6 +63,7 @@ impl AppController {
             scene.live2d.pointer_active = false;
             self.clear_parameter_history();
             scene.live2d.active_motion_index = 0;
+            scene.live2d.motion_clock = [0.; 2];
             scene.live2d.manual_params = Default::default();
             scene.live2d.params = Default::default();
             scene.live2d.active_expression = "default".into();
@@ -116,6 +117,7 @@ impl AppController {
             scene.live2d.hand_gesture_l = None;
             scene.live2d.hand_gesture_r = None;
             scene.live2d.active_motion_index = 0;
+            scene.live2d.motion_clock = [0.; 2];
             scene.zoom = 1.0;
             scene.offset = [0.0, 0.0];
         }

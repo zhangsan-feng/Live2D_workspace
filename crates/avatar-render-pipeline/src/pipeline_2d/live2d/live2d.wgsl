@@ -176,6 +176,9 @@ fn fs_normal(in: VsOut) -> @location(0) vec4<f32> {
     let v_feather = draw.offset_and_clip.w;
     if (v_feather > 0.0) {
         v_fade = smoothstep(v_cut - v_feather, v_cut + v_feather, in.uv.y);
+    } else if (v_feather < 0.0) {
+        let f = -v_feather;
+        v_fade = 1.0 - smoothstep(v_cut - f, v_cut + f, in.uv.y);
     }
 
     let final_scale = draw.fx0.x * mask * v_fade;

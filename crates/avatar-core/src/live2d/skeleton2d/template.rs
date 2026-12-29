@@ -1,8 +1,8 @@
 //! Automatic anatomical 2D shared-skeleton template builder from `RigManifest` anchors.
-use super::{core::*, template_parts::*, weights::auto_skin_for_bones};
+use super::{core::*, spring::*, template_extra::*, template_parts::*, weights::auto_skin_for_bones};
 use crate::live2d::{
     deformer::anchors::compute_unified_anchors,
-    manifest::RigManifest,
+    manifest::{PartBounds, RigManifest},
     roles::{PartRole, resolve_role},
 };
 
@@ -83,7 +83,7 @@ pub fn generate_default_skeleton(manifest: &RigManifest) -> SkeletonRig {
         bone_r,
     );
 
-    // 3. Dynamic Hair Chains (parented to head)
+    // 3. Dynamic Hair Chains (parented to head, with cascading spring + stretch tuning)
     let side_hair_l = union_bounds(manifest, |r, s| r == PartRole::HairSide && s >= 0).map(|hb| {
         let start = if anchors.has_side_hair_l && valid_anchor(anchors.side_hair_l_root, cw, ch) {
             anchors.side_hair_l_root
@@ -91,7 +91,9 @@ pub fn generate_default_skeleton(manifest: &RigManifest) -> SkeletonRig {
             [hb.x + hb.w * 0.45, hb.y + hb.h * 0.08]
         };
         let end = [hb.x + hb.w * 0.5, hb.y + hb.h * 0.95];
-        b.add_chain("左鬓发", Some(head_bone), start, end, 2, 0.38, true, bone_r)
+        let ids = b.add_chain("左鬓发", Some(head_bone), start, end, 2, 0.38, true, bone_r);
+        apply_chain_springs(&mut b.rig, &ids, BoneSpringParams::hair_strand);
+        ids
     });
     let side_hair_r = union_bounds(manifest, |r, s| r == PartRole::HairSide && s < 0).map(|hb| {
         let start = if anchors.has_side_hair_r && valid_anchor(anchors.side_hair_r_root, cw, ch) {
@@ -100,35 +102,41 @@ pub fn generate_default_skeleton(manifest: &RigManifest) -> SkeletonRig {
             [hb.x + hb.w * 0.55, hb.y + hb.h * 0.08]
         };
         let end = [hb.x + hb.w * 0.5, hb.y + hb.h * 0.95];
-        b.add_chain("右鬓发", Some(head_bone), start, end, 2, 0.38, true, bone_r)
+        let ids = b.add_chain("右鬓发", Some(head_bone), start, end, 2, 0.38, true, bone_r);
+        apply_chain_springs(&mut b.rig, &ids, BoneSpringParams::hair_strand);
+        ids
     });
     let back_hair = union_bounds(manifest, |r, _| {
         matches!(r, PartRole::BackHairWarp | PartRole::HairBackStrand)
     })
-    .map(|hb| {
-        let start = [hb.x + hb.w * 0.5, hb.y + hb.h * 0.10];
-        let end = [hb.x + hb.w * 0.5, hb.y + hb.h * 0.95];
-        b.add_chain("后发", Some(head_bone), start, end, 3, 0.35, true, bone_r * 1.2)
-    });
+    .map(|hb| build_back_hair_chains(&mut b, hb, head_bone, head_h, bone_r));
     let bangs = union_bounds(manifest, |r, _| r == PartRole::HairBangs).map(|hb| {
         let start = [hb.x + hb.w * 0.5, hb.y + hb.h * 0.08];
         let end = [hb.x + hb.w * 0.5, hb.y + hb.h * 0.92];
-        b.add_chain("刘海", Some(head_bone), start, end, 1, 0.25, true, bone_r * 0.8)
+        let ids = b.add_chain("刘海", Some(head_bone), start, end, 1, 0.25, true, bone_r * 0.8);
+        apply_chain_springs(&mut b.rig, &ids, |_| BoneSpringParams::bangs());
+        ids
     });
     let ahoge = union_bounds(manifest, |r, _| r == PartRole::Ahoge).map(|hb| {
         let start = [hb.x + hb.w * 0.5, hb.y + hb.h * 0.92];
         let end = [hb.x + hb.w * 0.5, hb.y + hb.h * 0.08];
-        b.add_chain("呆毛", Some(head_bone), start, end, 1, 0.50, true, bone_r * 0.6)
+        let ids = b.add_chain("呆毛", Some(head_bone), start, end, 1, 0.50, true, bone_r * 0.6);
+        apply_chain_springs(&mut b.rig, &ids, |_| BoneSpringParams::ahoge());
+        ids
     });
     let twintail_l = union_bounds(manifest, |r, s| r == PartRole::Twintail && s >= 0).map(|hb| {
         let start = [hb.x + hb.w * 0.35, hb.y + hb.h * 0.08];
         let end = [hb.x + hb.w * 0.55, hb.y + hb.h * 0.95];
-        b.add_chain("左马尾", Some(head_bone), start, end, 2, 0.45, true, bone_r)
+        let ids = b.add_chain("左马尾", Some(head_bone), start, end, 2, 0.45, true, bone_r);
+        apply_chain_springs(&mut b.rig, &ids, BoneSpringParams::hair_strand);
+        ids
     });
     let twintail_r = union_bounds(manifest, |r, s| r == PartRole::Twintail && s < 0).map(|hb| {
         let start = [hb.x + hb.w * 0.65, hb.y + hb.h * 0.08];
         let end = [hb.x + hb.w * 0.45, hb.y + hb.h * 0.95];
-        b.add_chain("右马尾", Some(head_bone), start, end, 2, 0.45, true, bone_r)
+        let ids = b.add_chain("右马尾", Some(head_bone), start, end, 2, 0.45, true, bone_r);
+        apply_chain_springs(&mut b.rig, &ids, BoneSpringParams::hair_strand);
+        ids
     });
 
     // 4. Dynamic Head Pendants (separate earrings & hairpin tassels when both exist)
@@ -165,17 +173,15 @@ pub fn generate_default_skeleton(manifest: &RigManifest) -> SkeletonRig {
         |p, r, s| r == PartRole::Pendant && s < 0 && !is_earring_part(&p.id),
     );
 
-    // 5. Dynamic Skirt / Side Ribbons / Tail (parented to root)
+    // 5. Dynamic Skirt (multi-chain fan) / Side Ribbons / Tail (parented to root)
     let skirt = anchors.has_skirt_bounds.then(|| {
-        let start = [
-            anchors.skirt_x + anchors.skirt_w * 0.5,
-            anchors.skirt_y + anchors.skirt_h * 0.06,
-        ];
-        let end = [
-            anchors.skirt_x + anchors.skirt_w * 0.5,
-            anchors.skirt_y + anchors.skirt_h * 0.94,
-        ];
-        b.add_chain("裙摆", Some(root), start, end, 2, 0.32, true, bone_r * 1.4)
+        let sb = PartBounds {
+            x: anchors.skirt_x,
+            y: anchors.skirt_y,
+            w: anchors.skirt_w,
+            h: anchors.skirt_h,
+        };
+        build_skirt_chains(&mut b, sb, root, head_h, bone_r)
     });
     let ribbon_l = union_bounds_matching(manifest, |p, r, s| is_side_ribbon_part(&p.id, r) && s >= 0)
         .map(|rb| {
@@ -184,7 +190,9 @@ pub fn generate_default_skeleton(manifest: &RigManifest) -> SkeletonRig {
                 .filter(|&p| valid_anchor(p, cw, ch))
                 .unwrap_or([rb.x + rb.w * 0.5, rb.y + rb.h * 0.08]);
             let end = [rb.x + rb.w * 0.5, (rb.y + rb.h * 0.95).max(start[1] + 24.0)];
-            b.add_chain("左飘带", Some(root), start, end, 2, 0.42, true, bone_r * 0.9)
+            let ids = b.add_chain("左飘带", Some(root), start, end, 2, 0.42, true, bone_r * 0.9);
+            apply_chain_springs(&mut b.rig, &ids, |t| BoneSpringParams::cloth(t, 6.0));
+            ids
         });
     let ribbon_r = union_bounds_matching(manifest, |p, r, s| is_side_ribbon_part(&p.id, r) && s < 0)
         .map(|rb| {
@@ -193,12 +201,16 @@ pub fn generate_default_skeleton(manifest: &RigManifest) -> SkeletonRig {
                 .filter(|&p| valid_anchor(p, cw, ch))
                 .unwrap_or([rb.x + rb.w * 0.5, rb.y + rb.h * 0.08]);
             let end = [rb.x + rb.w * 0.5, (rb.y + rb.h * 0.95).max(start[1] + 24.0)];
-            b.add_chain("右飘带", Some(root), start, end, 2, 0.42, true, bone_r * 0.9)
+            let ids = b.add_chain("右飘带", Some(root), start, end, 2, 0.42, true, bone_r * 0.9);
+            apply_chain_springs(&mut b.rig, &ids, |t| BoneSpringParams::cloth(t, 6.0));
+            ids
         });
     let tail = union_bounds(manifest, |r, _| r == PartRole::WhaleTail).map(|tb| {
         let start = [tb.x + tb.w * 0.5, tb.y + tb.h * 0.10];
         let end = [tb.x + tb.w * 0.5, tb.y + tb.h * 0.95];
-        b.add_chain("尾巴", Some(root), start, end, 3, 0.48, true, bone_r)
+        let ids = b.add_chain("尾巴", Some(root), start, end, 3, 0.48, true, bone_r);
+        apply_chain_springs(&mut b.rig, &ids, |t| BoneSpringParams::cloth(t, 4.0));
+        ids
     });
 
     // 6. Default Head & Torso Circle Colliders
@@ -221,6 +233,17 @@ pub fn generate_default_skeleton(manifest: &RigManifest) -> SkeletonRig {
         let bounds = [part.bounds.x, part.bounds.y, part.bounds.w, part.bounds.h];
 
         if matches!(res.role, PartRole::ArmLimb | PartRole::PropHand) {
+            // Multi-pose swapped arm art (`arm_*_up`, `arm_*_chest`) is already authored in its
+            // raised/chest pose; bind it to `spine` so it follows torso motion without double-rotating.
+            let is_alt_arm = crate::live2d::deformer::classify_arm_pose_part(
+                &part.id,
+                part.arm_pose.as_deref(),
+            )
+            .is_some_and(|(_, s)| s != crate::live2d::deformer::ArmPoseSlot::Down);
+            if is_alt_arm {
+                b.rig.layers.insert(part.id.clone(), LayerSkin::rigid(spine));
+                continue;
+            }
             let arm = if res.side >= 0 { arm_l.as_ref() } else { arm_r.as_ref() };
             if let Some(arm) = arm {
                 let skin = if arm.articulated {
@@ -238,7 +261,7 @@ pub fn generate_default_skeleton(manifest: &RigManifest) -> SkeletonRig {
                         LayerSkin::rigid(arm.upper)
                     }
                 } else {
-                    auto_skin_for_bones(&b.rig, bounds, &arm.chain())
+                    auto_skin_for_bones(&b.rig, bounds, &[arm.upper, arm.forearm])
                 };
                 b.rig.layers.insert(part.id.clone(), skin);
                 continue;
@@ -252,7 +275,8 @@ pub fn generate_default_skeleton(manifest: &RigManifest) -> SkeletonRig {
                 PartRole::HairSide => {
                     if res.side >= 0 { side_hair_l.as_deref() } else { side_hair_r.as_deref() }
                 }
-                PartRole::BackHairWarp | PartRole::HairBackStrand => back_hair.as_deref(),
+                PartRole::BackHairWarp => back_hair.as_ref().map(|bh| bh.all.as_slice()),
+                PartRole::HairBackStrand => back_hair.as_ref().map(|bh| bh.for_side(res.side)),
                 PartRole::HairBangs => bangs.as_deref(),
                 PartRole::Ahoge => ahoge.as_deref(),
                 PartRole::Twintail => {
@@ -267,7 +291,8 @@ pub fn generate_default_skeleton(manifest: &RigManifest) -> SkeletonRig {
                         pendant_r.as_deref()
                     }
                 }
-                PartRole::SkirtPleated | PartRole::ClothSway => skirt.as_deref(),
+                PartRole::SkirtPleated => skirt.as_ref().map(|sk| sk.all.as_slice()),
+                PartRole::ClothSway => skirt.as_ref().map(|sk| sk.for_side(res.side)),
                 PartRole::WhaleTail => tail.as_deref(),
                 PartRole::PropFloat => None,
                 _ => None,
@@ -279,7 +304,7 @@ pub fn generate_default_skeleton(manifest: &RigManifest) -> SkeletonRig {
         } else {
             match res.role {
                 PartRole::PropFloat => continue,
-                PartRole::LowerBody => LayerSkin::rigid(root),
+                PartRole::LowerBody | PartRole::WaistRibbon => LayerSkin::rigid(root),
                 PartRole::BodyInner
                 | PartRole::BodyGeneric
                 | PartRole::JacketTorso
@@ -330,6 +355,9 @@ mod tests {
             follow_body: 0.0,
             hair_mode: None,
             swing: None,
+            arm_pose: None,
+            wrist_anchor: None,
+            wrist_dir: None,
         }
     }
 
@@ -392,5 +420,59 @@ mod tests {
         let hand_l_idx = rig.bones.iter().position(|b| b.name == "左手").unwrap();
         assert_eq!(rig.layers["hand_L"], LayerSkin::rigid(hand_l_idx));
         assert_eq!(rig.layers["hand_L_open"], LayerSkin::rigid(hand_l_idx));
+        // Wide back hair and skirt generate 3-chain grids with axial stretch enabled.
+        assert!(rig.bones.iter().any(|b| b.name == "后发左1" && b.spring.stretch > 0.0));
+        assert!(rig.bones.iter().any(|b| b.name == "后发右3" && b.spring.stretch > 0.0));
+        assert!(rig.bones.iter().any(|b| b.name == "裙摆左1" && b.spring.stretch > 0.0));
+        assert!(rig.bones.iter().any(|b| b.name == "裙摆右2" && b.spring.stretch > 0.0));
+        // Arms carry second-order spring drivers.
+        assert!(rig.bones.iter().any(|b| b.name == "左上臂" && b.driver.as_ref().is_some_and(|d| d.has_spring())));
+    }
+
+    #[test]
+    fn generates_articulated_legs_and_optional_eye_pupil_bones() {
+        let manifest = RigManifest {
+            model_name: "legs".into(),
+            display_name: "Legs".into(),
+            canvas_width: 1200.0,
+            canvas_height: 2400.0,
+            head_pivot: [600.0, 420.0],
+            neck_pivot: [600.0, 460.0],
+            eye_l_center: [645.0, 320.0],
+            eye_r_center: [555.0, 320.0],
+            mouth_center: [600.0, 380.0],
+            parts: vec![
+                mock_part("face_base", "head", 500., 220., 200., 220.),
+                mock_part("body_inner", "body", 460., 460., 280., 680.),
+                mock_part("leg_L", "body", 610., 1140., 130., 760.),
+                mock_part("shoe_L", "body", 615., 1880., 120., 160.),
+                mock_part("leg_R", "body", 460., 1140., 130., 760.),
+                mock_part("shoe_R", "body", 465., 1880., 120., 160.),
+            ],
+            bust: None,
+            head_range: None,
+            hair_hang: None,
+            jaw_mesh: None,
+            mouth: Default::default(),
+            head9axis: None,
+            blends: Vec::new(),
+            glue: Vec::new(),
+            arm_swing: Default::default(),
+            physics: None,
+            physics_fps: None,
+            render: Default::default(),
+            motions: Vec::new(),
+            yaw_limit: 30.0,
+            capabilities: Default::default(),
+        };
+        let mut rig = generate_default_skeleton(&manifest);
+        assert!(rig.valid());
+        // Default template leaves legs statically bound to root until explicitly opted in.
+        assert!(!rig.bones.iter().any(|b| b.name == "左大腿"));
+        let head_idx = rig.bones.iter().position(|b| b.name == "头部").unwrap();
+        let pupils = add_eye_pupil_bones(&mut rig, head_idx, &manifest);
+        assert_eq!(pupils.len(), 2);
+        assert!(rig.valid());
+        assert!(rig.bones[pupils[0]].spring.jelly_radius > 0.0);
     }
 }

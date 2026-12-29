@@ -1,7 +1,7 @@
 //! Part-specific 2D skeleton template builders (articulated arms, pendants, ribbons).
 use std::f32::consts::PI;
 
-use super::core::*;
+use super::{core::*, spring::*};
 use crate::live2d::{
     manifest::{PartBounds, PartMeta, RigManifest},
     roles::{PartRole, resolve_role},
@@ -124,16 +124,6 @@ pub(super) struct ArmBones {
     pub articulated: bool,
 }
 
-impl ArmBones {
-    pub fn chain(&self) -> Vec<usize> {
-        let mut out = vec![self.upper, self.forearm];
-        if let Some(h) = self.hand {
-            out.push(h);
-        }
-        out
-    }
-}
-
 pub(super) fn is_forearm_part(id: &str) -> bool {
     id.contains("_forearm")
 }
@@ -151,7 +141,7 @@ pub(super) fn is_earring_part(id: &str) -> bool {
 }
 
 pub(super) fn is_side_ribbon_part(id: &str, role: PartRole) -> bool {
-    matches!(role, PartRole::Ribbon | PartRole::WaistRibbon) || id.starts_with("ribbon_")
+    role == PartRole::Ribbon || (role != PartRole::WaistRibbon && id.starts_with("ribbon_"))
 }
 
 pub(super) fn valid_anchor(p: Point, cw: f32, ch: f32) -> bool {
@@ -230,7 +220,13 @@ pub(super) fn build_arm_rig(
     bone_r: f32,
 ) -> Option<ArmBones> {
     let side_match = |s: i8| if is_left { s >= 0 } else { s < 0 };
-    let arm_bounds = union_bounds(manifest, |r, s| r == PartRole::ArmLimb && side_match(s))?;
+    let is_down_arm = |p: &PartMeta| {
+        crate::live2d::deformer::classify_arm_pose_part(&p.id, p.arm_pose.as_deref())
+            .is_none_or(|(_, slot)| slot == crate::live2d::deformer::ArmPoseSlot::Down)
+    };
+    let arm_bounds = union_bounds_matching(manifest, |p, r, s| {
+        r == PartRole::ArmLimb && side_match(s) && is_down_arm(p)
+    })?;
     let dir = if is_left { -1.0f32 } else { 1.0f32 };
     let side_zh = if is_left { "左" } else { "右" };
     let param_arm = if is_left { "ParamArmL" } else { "ParamArmR" };
@@ -247,7 +243,7 @@ pub(super) fn build_arm_rig(
         });
 
     let forearm_hit = find_part_pivot(manifest, |p, r, s| {
-        r == PartRole::ArmLimb && side_match(s) && is_forearm_part(&p.id)
+        r == PartRole::ArmLimb && side_match(s) && is_down_arm(p) && is_forearm_part(&p.id)
     });
     let hand_hit = find_part_pivot(manifest, |p, r, s| {
         r == PartRole::ArmLimb && side_match(s) && is_hand_part(&p.id) && p.visible
@@ -274,7 +270,13 @@ pub(super) fn build_arm_rig(
         )?;
         b.rig.bones[upper].min_angle = if is_left { -2.0 } else { -0.65 };
         b.rig.bones[upper].max_angle = if is_left { 0.65 } else { 2.0 };
-        b.rig.bones[upper].driver = Some(BoneParamDriver::new(param_arm, 1.22 * dir, -0.42 * dir));
+        // Critically damped arm tracking (like remlab's `approach`): crisp,
+        // smooth human joints without robotic wobble; secondary bounce lives
+        // on sleeve drapes, hair, and cloth wake.
+        b.rig.bones[upper].driver = Some(
+            BoneParamDriver::new(param_arm, 1.22 * dir, -0.42 * dir)
+                .with_spring(5.5, 0.96, 0.8),
+        );
 
         let forearm = b.add_bone(
             &format!("{side_zh}前臂"),
@@ -287,8 +289,10 @@ pub(super) fn build_arm_rig(
         )?;
         b.rig.bones[forearm].min_angle = if is_left { -2.15 } else { -1.45 };
         b.rig.bones[forearm].max_angle = if is_left { 1.45 } else { 2.15 };
-        b.rig.bones[forearm].driver =
-            Some(BoneParamDriver::new(param_elbow, 1.65 * dir, -1.35 * dir));
+        b.rig.bones[forearm].driver = Some(
+            BoneParamDriver::new(param_elbow, 1.65 * dir, -1.35 * dir)
+                .with_spring(6.0, 0.94, 0.9),
+        );
 
         let hand = b.add_bone(
             &format!("{side_zh}手"),
@@ -299,7 +303,10 @@ pub(super) fn build_arm_rig(
             false,
             bone_r * 0.8,
         )?;
-        b.rig.bones[hand].driver = Some(BoneParamDriver::symmetric(param_wrist, 0.65 * dir));
+        b.rig.bones[hand].driver = Some(
+            BoneParamDriver::symmetric(param_wrist, 0.65 * dir)
+                .with_spring(7.0, 0.90, 1.0),
+        );
 
         let sleeve_drape = union_bounds_matching(manifest, |p, r, s| {
             r == PartRole::ArmLimb && side_match(s) && is_sleeve_drape_part(&p.id)
@@ -320,12 +327,7 @@ pub(super) fn build_arm_rig(
                 true,
                 bone_r * 0.75,
             )?;
-            b.rig.bones[id].spring = BoneSpringParams {
-                stiffness: 24.0,
-                damping: 4.2,
-                wind: 0.9,
-                gravity: 14.0,
-            };
+            b.rig.bones[id].spring = BoneSpringParams::cloth(0.5, 14.0);
             Some(id)
         });
 
@@ -338,29 +340,71 @@ pub(super) fn build_arm_rig(
         });
     }
 
+    // Unsplit arm+hand fallback (no separate `hand_*` layer): trace shoulder -> elbow -> wrist -> tip
+    // along the arm diagonal so the forearm bends cleanly and a 3D hand can attach at the wrist.
+    let arm_pivot = find_part_pivot(manifest, |p, r, s| {
+        r == PartRole::ArmLimb && side_match(s) && is_down_arm(p)
+    })
+        .map(|(_, p)| p)
+        .filter(|&p| valid_anchor(p, b.cw, b.ch));
+    let unsplit_shoulder = arm_pivot.unwrap_or(shoulder);
+    let u_shoulder = ((unsplit_shoulder[0] - arm_bounds.x) / arm_bounds.w.max(1.0)).clamp(0.05, 0.95);
+    let u_tip = if arm_bounds.w / arm_bounds.h.max(1.0) > 0.30 {
+        (1.0 - u_shoulder).clamp(0.12, 0.88)
+    } else if is_left {
+        0.58
+    } else {
+        0.42
+    };
     let end = [
-        arm_bounds.x + arm_bounds.w * if is_left { 0.65 } else { 0.35 },
-        arm_bounds.y + arm_bounds.h * 0.92,
+        arm_bounds.x + arm_bounds.w * u_tip,
+        arm_bounds.y + arm_bounds.h * 0.96,
     ];
-    let ids = b.add_chain(
-        &format!("{side_zh}臂"),
+    let elbow = add(unsplit_shoulder, mul(sub(end, unsplit_shoulder), 0.44));
+    let wrist = add(unsplit_shoulder, mul(sub(end, unsplit_shoulder), 0.78));
+
+    let upper = b.add_bone(
+        &format!("{side_zh}臂1"),
         Some(spine),
-        shoulder,
-        end,
-        2,
+        unsplit_shoulder,
+        elbow,
         1.9,
         false,
         bone_r,
+    )?;
+    b.rig.bones[upper].driver = Some(
+        BoneParamDriver::new(param_arm, 0.85 * dir, -0.35 * dir).with_spring(5.5, 0.96, 0.8),
     );
-    if ids.len() < 2 {
-        return None;
+    let forearm = b.add_bone(
+        &format!("{side_zh}臂2"),
+        Some(upper),
+        elbow,
+        wrist,
+        1.9,
+        false,
+        bone_r * 0.92,
+    )?;
+    b.rig.bones[forearm].driver = Some(
+        BoneParamDriver::new(param_elbow, 1.25 * dir, -0.85 * dir).with_spring(6.0, 0.94, 0.9),
+    );
+    let hand = b.add_bone(
+        &format!("{side_zh}手"),
+        Some(forearm),
+        wrist,
+        end,
+        1.1,
+        false,
+        bone_r * 0.78,
+    );
+    if let Some(h) = hand {
+        b.rig.bones[h].driver = Some(
+            BoneParamDriver::symmetric(param_wrist, 0.65 * dir).with_spring(7.0, 0.90, 1.0),
+        );
     }
-    b.rig.bones[ids[0]].driver = Some(BoneParamDriver::new(param_arm, 0.85 * dir, -0.35 * dir));
-    b.rig.bones[ids[1]].driver = Some(BoneParamDriver::new(param_elbow, 1.25 * dir, -0.85 * dir));
     Some(ArmBones {
-        upper: ids[0],
-        forearm: ids[1],
-        hand: None,
+        upper,
+        forearm,
+        hand,
         sleeve_drape: None,
         articulated: false,
     })
@@ -382,12 +426,7 @@ pub(super) fn build_pendant_chain(
     let end = [start[0], (pb.y + pb.h * 0.95).max(start[1] + 16.0)];
     let ids = b.add_chain(name, Some(head_bone), start, end, 1, 0.42, true, bone_r * 0.7);
     for &id in &ids {
-        b.rig.bones[id].spring = BoneSpringParams {
-            stiffness: 34.0,
-            damping: 4.4,
-            wind: 0.7,
-            gravity: 10.0,
-        };
+        b.rig.bones[id].spring = BoneSpringParams::pendant();
     }
     Some(ids)
 }

@@ -4,6 +4,9 @@ use std::collections::HashMap;
 
 use super::params::Live2DParams;
 mod compiled;
+mod head_expression;
+mod studio;
+pub use studio::studio_motion_clips;
 use compiled::CompiledClip;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -209,6 +212,12 @@ impl Live2DMotionPlayer {
                 combined.push(clip.clone());
             }
         }
+        // Append after authored clips to keep saved motion indices stable.
+        for gesture in head_expression::clips() {
+            if !combined.iter().any(|clip| clip.id == gesture.id) {
+                combined.push(gesture);
+            }
+        }
         // Prefer the first rig-specific clip (e.g. head_sculpt_17s) if present.
         let preferred = rig_clips
             .first()
@@ -231,6 +240,10 @@ impl Live2DMotionPlayer {
 
     pub fn active_index(&self) -> usize {
         self.active_index
+    }
+
+    pub fn elapsed_seconds(&self) -> f32 {
+        self.time_sec
     }
 
     pub fn is_playing(&self) -> bool {

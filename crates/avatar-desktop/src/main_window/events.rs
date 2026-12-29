@@ -130,6 +130,7 @@ pub(super) fn subscribe(controller: &AppController, ui: WorkbenchSignals) {
         ui.live2d_motion_speed.set(state.motion_speed);
     });
     listen(controller, Physics, move |c| {
+        ui.physics_revision.update(|n| *n = n.wrapping_add(1));
         let config = c.physics_config();
         ui.live2d_bust.set(config.bust_enabled);
         ui.live2d_breath.set(config.breath_enabled);

@@ -11,6 +11,7 @@ pub(crate) enum DrawKind {
     Multiply,
     Shadow,
     Wireframe,
+    Hand3D(usize),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,10 +52,46 @@ pub(crate) fn plan_frame(
     let mut main_draws: Vec<PlannedDraw> = Vec::with_capacity(frame.draw_items.len() + 32);
     // Maps `(part_index, alpha_cutoff_bits)` -> assigned array layer index.
     let mut mask_slot_by_part: Vec<(usize, u32, u32)> = Vec::with_capacity(8);
+    let mut hand3d_emitted = [false; 2];
+    let mut last_hand_slot = [None::<usize>; 2];
+    for (idx, item) in frame.draw_items.iter().enumerate() {
+        if item.index_count > 0
+            && let Some(side) = item.hand3d_side
+            && (side as usize) < 2
+        {
+            last_hand_slot[side as usize] = Some(idx);
+        }
+    }
 
-    for item in &frame.draw_items {
+    for (item_idx, item) in frame.draw_items.iter().enumerate() {
         if item.index_count == 0 {
             continue;
+        }
+        // When fully switched to 3D (`blend >= 0.995`), split 2D `hand_*` strips are hidden
+        // and replaced in-place by the 16-bone 3D hand at their exact Z slot.
+        // During the ~150ms crossfade (`blend < 0.995`), 2D strips fade out underneath and
+        // the 3D hand composites cleanly on top right after the final strip of that hand.
+        let mut draw_opacity = item.opacity;
+        if item.hand3d_replace
+            && let Some(side) = item.hand3d_side
+        {
+            let s = side as usize;
+            if let Some(h3d) = frame.hand3d.get(s).and_then(|o| *o) {
+                if h3d.blend >= 0.995 {
+                    if !hand3d_emitted[s] {
+                        hand3d_emitted[s] = true;
+                        main_draws.push(PlannedDraw {
+                            kind: DrawKind::Hand3D(s),
+                            part_index: item.part_index,
+                            index_start: 0,
+                            index_count: 0,
+                            uniform_offset: 0,
+                        });
+                    }
+                    continue;
+                }
+                draw_opacity *= (1.0 - h3d.blend * h3d.blend).clamp(0.0, 1.0);
+            }
         }
         let (use_clip, mask_layer) = if let Some(mask_part_idx) = item.clip_by_index {
             if let Some(layer) = get_or_add_part_mask(
@@ -77,7 +114,7 @@ pub(crate) fn plan_frame(
         let off = draw_pool.push(DrawUniform {
             offset_and_clip: [0.0, 0.0, item.v_clip[0], item.v_clip[1]],
             fx0: [
-                item.opacity,
+                draw_opacity,
                 item.led_glow,
                 item.sparkle_boost,
                 item.cheek_blush,
@@ -95,6 +132,73 @@ pub(crate) fn plan_frame(
             index_count: item.index_count,
             uniform_offset: off,
         });
+
+        // Unsplit wrist-clipped `arm_*` layers or crossfading 2D hand strips draw all 2D strips
+        // first, then composite the 16-bone 3D hand immediately after the final strip at that Z slot.
+        if let Some(side) = item.hand3d_side {
+            let s = side as usize;
+            if s < 2
+                && last_hand_slot[s] == Some(item_idx)
+                && frame.hand3d[s].is_some()
+                && !hand3d_emitted[s]
+            {
+                hand3d_emitted[s] = true;
+                main_draws.push(PlannedDraw {
+                    kind: DrawKind::Hand3D(s),
+                    part_index: item.part_index,
+                    index_start: 0,
+                    index_count: 0,
+                    uniform_offset: 0,
+                });
+            }
+        }
+
+        // Soft 2.5D forearm-over-upper-arm depth shadow clipped strictly to the upper arm mask
+        // (zero background bleed, zero extra render passes).
+        if matches!(item.arm_shadow_role, 1 | 2) {
+            let side = (item.arm_shadow_role - 1) as usize;
+            let sh_base = frame.arm_shadow.alpha[side];
+            let caster_role = item.arm_shadow_role + 2;
+            if sh_base > 0.006
+                && frame
+                    .draw_items
+                    .iter()
+                    .any(|c| c.arm_shadow_role == caster_role && c.opacity > 0.02)
+                && let Some(arm_layer) = get_or_add_part_mask(
+                    &mut mask_layers,
+                    &mut mask_slot_by_part,
+                    draw_pool,
+                    frame,
+                    item_by_part,
+                    item.part_index,
+                    0.20,
+                )
+            {
+                let sh_off = frame.arm_shadow.offset[side];
+                for caster in &frame.draw_items {
+                    if caster.arm_shadow_role != caster_role || caster.index_count == 0 {
+                        continue;
+                    }
+                    let sh_alpha = (sh_base * caster.opacity * draw_opacity).clamp(0.0, 0.30);
+                    if sh_alpha <= 0.004 {
+                        continue;
+                    }
+                    let off = draw_pool.push(DrawUniform {
+                        offset_and_clip: [sh_off[0], sh_off[1], 0.0, 0.0],
+                        fx0: [sh_alpha, 0.0, 0.0, 0.0],
+                        shadow_col: [0.56, 0.36, 0.42, 0.0],
+                        flags: [3, 1, arm_layer, 0],
+                    });
+                    main_draws.push(PlannedDraw {
+                        kind: DrawKind::Shadow,
+                        part_index: caster.part_index,
+                        index_start: caster.index_start,
+                        index_count: caster.index_count,
+                        uniform_offset: off,
+                    });
+                }
+            }
+        }
 
         // Bangs shadow right after face_base, clipped to face_base's deduplicated mask layer.
         if item.is_face_base && frame.bangs_shadow_alpha > 0.005 && !frame.fringe_indices.is_empty()
@@ -203,6 +307,16 @@ pub(crate) fn plan_frame(
     if show_wireframe && has_wire_indices {
         for item in &frame.draw_items {
             if item.wire_index_count == 0 || item.opacity < 0.05 {
+                continue;
+            }
+            if item.hand3d_replace
+                && let Some(side) = item.hand3d_side
+                && frame
+                    .hand3d
+                    .get(side as usize)
+                    .and_then(|o| *o)
+                    .is_some_and(|h| h.blend >= 0.995)
+            {
                 continue;
             }
             let off = draw_pool.push(DrawUniform {

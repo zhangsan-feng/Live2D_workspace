@@ -475,13 +475,21 @@ fn qingxiao_front_arm_projection_and_authored_skirt_are_independent() {
             .position(|b| b.name.starts_with("\u{88d9}"))
             .unwrap();
         let shoulder = authored[upper].head;
-        let old_elbow_x = (driven[upper].tail[0] - shoulder[0]).abs();
         let bind_len = length(sub(rig.bones[upper].tail, rig.bones[upper].head));
         let skirt_before = driven[skirt];
         project_front_arms(&rig, &authored, &params, &mut driven);
         assert_eq!(driven[skirt], skirt_before);
-        assert!((driven[upper].tail[0] - shoulder[0]).abs() < old_elbow_x * 0.65);
-        assert!(length(sub(driven[upper].tail, driven[upper].head)) < bind_len * 0.6);
+        let proj_len = length(sub(driven[upper].tail, driven[upper].head));
+        assert!(
+            (bind_len * 0.68..bind_len * 0.96).contains(&proj_len),
+            "upper arm should foreshorten naturally without crushing (bind={bind_len}, proj={proj_len})"
+        );
+        assert!(
+            driven[upper].tail[0] < shoulder[0] - 110.0,
+            "right elbow should abduct outward away from ribs (elbow_x={}, shoulder_x={})",
+            driven[upper].tail[0],
+            shoulder[0]
+        );
         assert!(driven[hand].head[1] < shoulder[1]);
         assert!(driven[hand].projection.unwrap().across_scale > 1.0);
         // With the rig's original Physics3 skirt chain, a generic skirt bone
@@ -531,4 +539,32 @@ fn qingxiao_front_arm_projection_and_authored_skirt_are_independent() {
             "generic skirt spring must not override the original cloth physics"
         );
     }
+}
+
+#[test]
+fn legacy_skeleton2d_json_deserializes_with_safe_defaults() {
+    let legacy = r#"{
+        "bones": [{
+            "name": "legacy",
+            "parent": null,
+            "head": [0.0, 0.0],
+            "tail": [0.0, 50.0],
+            "rotation": 0.0,
+            "min_angle": -1.0,
+            "max_angle": 1.0,
+            "dynamic": true,
+            "radius": 4.0,
+            "spring": {"stiffness": 26.0, "damping": 4.8, "wind": 1.0, "gravity": 0.0},
+            "driver": {"param": "ParamArmL", "positive_rad": 1.0, "negative_rad": -0.5}
+        }],
+        "layers": {},
+        "ik": [],
+        "colliders": []
+    }"#;
+    let parsed: SkeletonRig = serde_json::from_str(legacy).expect("legacy json parses");
+    assert!(parsed.valid());
+    assert_eq!(parsed.bones[0].scale, [1.0, 1.0]);
+    assert_eq!(parsed.bones[0].translation, [0.0, 0.0]);
+    assert_eq!(parsed.bones[0].spring.stretch, 0.0);
+    assert!(!parsed.bones[0].driver.as_ref().unwrap().has_spring());
 }

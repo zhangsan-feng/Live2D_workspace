@@ -160,6 +160,9 @@ fn ahoge_pins_root_collar_and_sways_upper_arch() {
         follow_body: 0.0,
         hair_mode: None,
         swing: None,
+        arm_pose: None,
+        wrist_anchor: None,
+        wrist_dir: None,
     };
 
     let mut rig = fixture(None);
