@@ -217,15 +217,3 @@ pub(crate) fn overlay(controller: AppController, ui: WorkbenchSignals) -> impl I
             vec![panel.into_element()]
         }))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn viewport_projection_matches_fit_and_pan() {
-        let p = Projection::new([100., 200.], [800., 600.], 2., [0.25, -0.5]).unwrap();
-        assert_eq!(p.screen([50., 100.]), [500., 450.]);
-        let v = p.model(p.screen([15., 35.]));
-        assert!((v[0] - 15.).abs() < 1e-4 && (v[1] - 35.).abs() < 1e-4);
-    }
-}

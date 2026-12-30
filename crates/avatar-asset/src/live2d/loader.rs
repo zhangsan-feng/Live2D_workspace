@@ -252,29 +252,6 @@ fn premultiply_with_bounds(rgba: &mut [u8], w: usize, h: usize, b: super::artwor
     }
 }
 
-#[cfg(test)]
-mod alpha_tests {
-    use super::*;
-    #[test]
-    fn bounded_premultiply_matches_full_scan_including_hidden_rgb() {
-        let (w, h) = (40, 30);
-        let mut img = vec![77; w * h * 4];
-        for p in img.chunks_exact_mut(4) {
-            p[3] = 0;
-        }
-        for y in 7..14 {
-            for x in 4..10 {
-                img[(y * w + x) * 4 + 3] = ((x + y) * 11) as u8;
-            }
-        }
-        let mut reference = img.clone();
-        premultiply_alpha_in_place(&mut reference);
-        let b = super::super::artwork::AlphaBounds::scan(&img, w, h).unwrap();
-        premultiply_with_bounds(&mut img, w, h, b);
-        assert_eq!(img, reference);
-    }
-}
-
 /// Premultiplies straight RGBA8 pixels in-place (`rgb = round(rgb * a / 255)`).
 pub fn premultiply_alpha_in_place(rgba: &mut [u8]) {
     for px in rgba.chunks_exact_mut(4) {

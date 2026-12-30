@@ -101,11 +101,11 @@ pub(super) fn project(
             offset[1] *= 0.35;
         }
         let lag = 1.0 + ctx.strand_lag * 0.25;
-        let moved = [rest[0] + offset[0] * lag, rest[1] + offset[1] * lag];
-        let constrained = motion.apply_keep_out(rest, moved);
-        for i in 0..2 {
-            local[i] += (constrained[i] - rest[i]) * free;
-        }
+        let moved = [
+            rest[0] + offset[0] * lag * free,
+            rest[1] + offset[1] * lag * free,
+        ];
+        local = motion.apply_keep_out(rest, moved);
     } else if role == PartRole::HairBangs {
         let bounds = ctx.anchors;
         let gv = ((rest[1] - bounds.bangs_top_y) / bounds.bangs_h.max(1.0)).clamp(0.0, 1.0);
@@ -324,26 +324,24 @@ pub(in crate::live2d::deformer) fn attach_side_to_fringe(
             if w_x <= 0.0 {
                 continue;
             }
-            if y <= seam_y {
-                let target = sample_grid(
-                    fg,
-                    &main_fringe.deformed_positions,
-                    x,
-                    y.clamp(fg.y, fg.y + fg.h),
-                );
-                out[0] += (target[0] - out[0]) * w_x;
-                out[1] += (target[1] - out[1]) * w_x;
-            } else if let Some(orig) = original.as_deref() {
-                let w_y = 1.0 - smoothstep01(0.0, transition, y - seam_y);
-                if w_y <= 0.0 {
-                    continue;
-                }
-                let w = w_x * w_y;
-                let fringe_seam =
-                    sample_grid(fg, &main_fringe.deformed_positions, x, seam_y);
-                let side_seam = sample_grid(&part.grid, orig, x, seam_y);
-                out[0] += (fringe_seam[0] - side_seam[0]) * w;
-                out[1] += (fringe_seam[1] - side_seam[1]) * w;
+            // Sample the *displacement* at the same height throughout the
+            // overlapping region, then fade the seam gradually into the tip.
+            // Never clamp a vertex position to an edge of the fringe: that
+            // collapses adjacent rows and stretches the hair texture.
+            let sample_y = y.min(seam_hi);
+            let w_y = 1.0 - smoothstep01(0.0, transition, (y - seam_y).max(0.0));
+            let w = w_x * w_y;
+            if w <= 0.0 {
+                continue;
+            }
+            let target = sample_grid(fg, &main_fringe.deformed_positions, x, sample_y);
+            if let Some(orig) = original.as_deref() {
+                let source = sample_grid(&part.grid, orig, x, sample_y);
+                out[0] += (target[0] - source[0]) * w;
+                out[1] += (target[1] - source[1]) * w;
+            } else if y <= seam_y {
+                out[0] += (target[0] - out[0]) * w;
+                out[1] += (target[1] - out[1]) * w;
             }
         }
     }

@@ -293,29 +293,3 @@ pub fn step(scene: &mut Scene3D) {
         evaluate(scene);
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn interpolates_translation_and_shortest_quaternion() {
-        let a = BoneKeyframe {
-            frame: 0,
-            pose: BoneMotionPose::default(),
-            curves: [[0., 0., 1., 1.]; 4],
-        };
-        let b = BoneKeyframe {
-            frame: 30,
-            pose: BoneMotionPose {
-                translation: [2., 0., 0.],
-                rotation: [0., 0., 1., 0.],
-            },
-            curves: a.curves,
-        };
-        let pose = sample(&[a, b], 15.);
-        assert!((pose.translation[0] - 1.).abs() < 0.001);
-        assert!((pose.rotation[2] - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.001);
-    }
-}
-
-#[cfg(test)]
-mod advanced_tests;

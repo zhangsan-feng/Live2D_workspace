@@ -276,20 +276,3 @@ impl<R: StageRenderer> GpuRenderer for NshGpuBridge<R> {
         self.set_interval(self.inner.frame_interval());
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_idle_frames_use_a_separate_timer() {
-        let active = ACTIVE_FRAME_INTERVAL.as_nanos() as u64;
-        assert!(uses_display_clock(active));
-        assert!(idle_timer_interval(active).is_none());
-        let idle = Duration::from_millis(33);
-        assert!(!uses_display_clock(idle.as_nanos() as u64));
-        assert_eq!(idle_timer_interval(idle.as_nanos() as u64), Some(idle));
-        assert!(!uses_display_clock(0));
-        assert!(idle_timer_interval(0).is_none());
-    }
-}

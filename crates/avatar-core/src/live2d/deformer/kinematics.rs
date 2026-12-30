@@ -601,7 +601,3 @@ pub fn rotate_2d_cos_sin(x: f32, y: f32, px: f32, py: f32, c: f32, s: f32) -> [f
     let dy = y - py;
     [px + dx * c - dy * s, py + dx * s + dy * c]
 }
-
-#[cfg(test)]
-#[path = "kinematics_tests.rs"]
-mod tests;

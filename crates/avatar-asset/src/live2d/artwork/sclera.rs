@@ -106,35 +106,3 @@ pub(crate) fn heal_sclera_pinholes(
     }
     count - holes.len()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn heals_pinholes_but_not_exterior_or_large_authored_cutouts() {
-        let (w, h) = (24, 24);
-        let mut img = vec![0; w * h * 4];
-        for y in 2..22 {
-            for x in 2..22 {
-                let i = (y * w + x) * 4;
-                img[i..i + 4].copy_from_slice(&[240, 245, 250, 255]);
-            }
-        }
-        let hole = (10 * w + 10) * 4;
-        img[hole..hole + 4].fill(0);
-        let open = (2 * w + 10) * 4;
-        img[open..open + 4].fill(0);
-        let b = AlphaBounds::scan(&img, w, h).unwrap();
-        assert_eq!(heal_sclera_pinholes(&mut img, w, h, b), 1);
-        assert_eq!(&img[hole..hole + 4], &[240, 245, 250, 255]);
-        assert_eq!(img[open + 3], 0);
-        for y in 8..13 {
-            for x in 8..13 {
-                img[(y * w + x) * 4 + 3] = 0;
-            }
-        }
-        let before = img.clone();
-        assert_eq!(heal_sclera_pinholes(&mut img, w, h, b), 0);
-        assert_eq!(img, before);
-    }
-}

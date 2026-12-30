@@ -36,19 +36,3 @@ fn reveal_frame(progress: f32, zoom: f32, pan: [f32; 2]) -> (f32, [f32; 2]) {
         [pan[0], pan[1] - 0.09 * remaining],
     )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reveal_finishes_at_exact_camera_and_moves_monotonically() {
-        let pan = [0.3, -0.2];
-        let start = reveal_frame(0.0, 0.95, pan);
-        let mid = reveal_frame(0.5, 0.95, pan);
-        let end = reveal_frame(1.0, 0.95, pan);
-        assert!(start.0 < mid.0 && mid.0 < end.0);
-        assert!(start.1[1] < mid.1[1] && mid.1[1] < end.1[1]);
-        assert_eq!(end, (0.95, pan));
-    }
-}

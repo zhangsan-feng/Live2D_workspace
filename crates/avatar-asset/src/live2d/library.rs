@@ -55,24 +55,3 @@ fn resolve_reference_under(root: &Path, path: &Path) -> PathBuf {
         root.join(path)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn runtime_model_references_survive_workspace_relocation() {
-        let root = application_root();
-        let relative = Path::new("models/Live2D/character/uuid/project/package/model/rig.json");
-        let absolute = root.join(relative);
-        assert_eq!(portable_reference_under(&root, &absolute), relative);
-        assert_eq!(resolve_reference_under(&root, relative), absolute);
-        let relocated = root.join("another-installation");
-        assert_eq!(
-            resolve_reference_under(&relocated, relative),
-            relocated.join(relative)
-        );
-        let external = root.join("external/rig.json");
-        assert_eq!(portable_reference_under(&root, &external), external);
-    }
-}

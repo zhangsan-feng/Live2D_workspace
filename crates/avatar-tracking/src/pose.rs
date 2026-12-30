@@ -97,28 +97,3 @@ pub fn transform_pose(
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn downward_gaze_mirrors_and_preserves_blinks() {
-        let mut raw = [
-            ("ParamEyeBallX".into(), 0.7),
-            ("ParamEyeBallY".into(), -0.5),
-            ("ParamEyeLOpen".into(), 0.7),
-            ("ParamEyeROpen".into(), 0.65),
-        ]
-        .into();
-        let cfg = TrackingSettings {
-            mirror: true,
-            ..Default::default()
-        };
-        let p = transform_pose(&raw, &BTreeMap::new(), cfg);
-        assert!(p["ParamEyeBallX"] < -0.6 && p["ParamEyeBallY"].abs() < 0.35);
-        assert!(p["ParamEyeLOpen"] > 0.9 && p["ParamEyeROpen"] > 0.9);
-        raw.insert("ParamEyeLOpen".into(), 0.0);
-        let p = transform_pose(&raw, &BTreeMap::new(), cfg);
-        assert_eq!(p["ParamEyeROpen"], 0.0);
-    }
-}

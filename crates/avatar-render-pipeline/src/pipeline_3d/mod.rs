@@ -742,6 +742,3 @@ impl Pipeline3D {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

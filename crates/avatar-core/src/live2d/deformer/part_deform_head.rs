@@ -1,6 +1,7 @@
 //! Head, face, eye, mouth, hair, and prop vertex deformation helpers split out of `part_deform.rs`.
 
 pub(super) mod hair_root;
+pub(super) mod hair_shape;
 pub(super) mod skin;
 
 use super::{

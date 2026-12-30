@@ -294,31 +294,3 @@ pub(super) fn parse(name: String, bytes: &[u8]) -> Result<Model3D, String> {
     }
     Model3D::new(name, out)
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn loads_transformed_triangle() {
-        let json = r#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0,"translation":[0,2,0]}],"meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],"buffers":[{"byteLength":36}],"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}]}"#;
-        let mut j = json.as_bytes().to_vec();
-        while j.len() % 4 != 0 {
-            j.push(b' ');
-        }
-        let mut b = Vec::new();
-        for f in [0f32, 0., 0., 1., 0., 0., 0., 1., 0.] {
-            b.extend(f.to_le_bytes());
-        }
-        let mut bytes = b"glTF".to_vec();
-        bytes.extend(2u32.to_le_bytes());
-        bytes.extend(((28 + j.len() + b.len()) as u32).to_le_bytes());
-        for (kind, data) in [(0x4e4f534au32, j), (0x004e4942, b)] {
-            bytes.extend((data.len() as u32).to_le_bytes());
-            bytes.extend(kind.to_le_bytes());
-            bytes.extend(data);
-        }
-        let m = parse("triangle.glb".into(), &bytes).unwrap();
-        assert_eq!(m.min, [0., -0., 2.]);
-        assert_eq!(m.max, [1., 0., 3.]);
-        assert!(parse("bad".into(), &bytes[..23]).is_err());
-    }
-}

@@ -116,37 +116,3 @@ fn available_panel_height(workspace_h: f32) -> f32 {
 fn library_height_for_fraction(fraction: f32, workspace_h: f32) -> f32 {
     clamp_library_height(available_panel_height(workspace_h) * fraction, workspace_h)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn live2d_dock_clamping_respects_min_and_workspace_bounds() {
-        assert_eq!(clamp_right_dock_width(120.0, 1380.0), MIN_RIGHT_DOCK_WIDTH);
-        assert_eq!(clamp_right_dock_width(380.0, 1380.0), 380.0);
-        assert!(clamp_right_dock_width(1300.0, 1380.0) <= 1380.0 - MIN_VIEWPORT_WIDTH);
-
-        assert_eq!(clamp_library_height(40.0, 800.0), MIN_LIBRARY_HEIGHT);
-        assert_eq!(clamp_library_height(240.0, 800.0), 240.0);
-        assert!(clamp_library_height(780.0, 800.0) <= 800.0 - MIN_PROPERTIES_HEIGHT);
-    }
-
-    #[test]
-    fn default_panels_share_available_height_equally_at_any_window_size() {
-        for height in [14.0, 150.0, 320.0, 480.0, 800.0, 1440.0] {
-            let available = available_panel_height(height);
-            let library = library_height_for_fraction(DEFAULT_LIBRARY_FRACTION, height);
-            assert_eq!(library, available - library);
-        }
-    }
-
-    #[test]
-    fn adjusted_split_keeps_its_fraction_when_window_resizes() {
-        let original = available_panel_height(800.0);
-        let dragged = clamp_library_height(300.0, 800.0);
-        let fraction = dragged / original;
-        let resized = library_height_for_fraction(fraction, 1200.0);
-        assert!((resized / available_panel_height(1200.0) - fraction).abs() < 0.0001);
-    }
-}

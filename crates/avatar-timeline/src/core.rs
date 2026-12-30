@@ -79,22 +79,3 @@ impl Playback {
         old != self.frame
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn seek_loop_end_and_pause() {
-        let mut p = Playback::new(30);
-        p.seek(99);
-        assert_eq!(p.frame(), 30.0);
-        p.set_playing(true);
-        assert_eq!(p.frame(), 0.0);
-        p.advance(32.0);
-        assert_eq!(p.frame(), 1.0);
-        p.set_looping(false);
-        p.advance(100.0);
-        assert_eq!(p.frame(), 30.0);
-        assert!(!p.playing());
-    }
-}

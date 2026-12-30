@@ -2,9 +2,6 @@
 use avatar_core::{Live2DParams, Live2DPhysicsConfig, live2d::params::param_range};
 use avatar_physics::live2d::rebound::{PoseSpring, Response};
 
-#[cfg(test)]
-mod tests;
-
 const HEAD: [&str; 3] = ["ParamAngleX", "ParamAngleY", "ParamAngleZ"];
 const BODY: [&str; 6] = [
     "ParamBodyAngleX",

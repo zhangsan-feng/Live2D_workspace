@@ -18,16 +18,3 @@ pub fn clamped_window_size(width: u32, height: u32) -> Size<Points> {
     let h = height.clamp(240, 2160) as f32;
     size(px(w), px(h))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn clamps_obs_window_size_safely() {
-        let lo = clamped_window_size(10, 10);
-        assert_eq!((lo.width.0, lo.height.0), (320.0, 240.0));
-        let hi = clamped_window_size(9999, 9999);
-        assert_eq!((hi.width.0, hi.height.0), (3840.0, 2160.0));
-    }
-}

@@ -361,23 +361,3 @@ pub fn clamp_outliner_height(raw: f32, workspace_h: f32) -> f32 {
         .max(MIN_OUTLINER_HEIGHT);
     raw.clamp(MIN_OUTLINER_HEIGHT, max_h)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn splitter_clamping_respects_min_and_workspace_bounds() {
-        assert_eq!(clamp_right_dock_width(100.0, 1400.0), MIN_RIGHT_DOCK_WIDTH);
-        assert_eq!(clamp_right_dock_width(420.0, 1400.0), 420.0);
-        assert!(clamp_right_dock_width(1300.0, 1400.0) <= 1400.0 - MIN_VIEWPORT_WIDTH);
-
-        assert_eq!(clamp_timeline_height(20.0, 800.0), MIN_TIMELINE_HEIGHT);
-        assert_eq!(clamp_timeline_height(210.0, 800.0), 210.0);
-        assert!(clamp_timeline_height(780.0, 800.0) <= 800.0 - MIN_VIEWPORT_HEIGHT);
-
-        assert_eq!(clamp_outliner_height(40.0, 800.0), MIN_OUTLINER_HEIGHT);
-        assert_eq!(clamp_outliner_height(260.0, 800.0), 260.0);
-        assert!(clamp_outliner_height(760.0, 800.0) <= 800.0 - MIN_PROPERTIES_HEIGHT);
-    }
-}

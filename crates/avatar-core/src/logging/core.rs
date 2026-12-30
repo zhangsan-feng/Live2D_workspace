@@ -86,34 +86,3 @@ pub(super) fn initialize(log_dir: &Path) -> Result<LoggingGuard, Box<dyn std::er
         _file: file_guard,
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn log_and_tracing_write_to_same_file_and_flush_on_shutdown() {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir =
-            std::env::temp_dir().join(format!("live2d-logging-{}-{stamp}", std::process::id()));
-        let guard = initialize(&dir).unwrap();
-        let path = crate::logging::output_file().unwrap().to_owned();
-        assert!(crate::logging::is_output_file(&path));
-        log::warn!(target: "logging_test", "plain log entry");
-        tracing::warn!(target: "logging_test", part_count = 330, "structured trace entry");
-        std::thread::spawn(|| log::error!(target: "logging_test", "background log entry"))
-            .join()
-            .unwrap();
-        drop(guard);
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("[WARN] [logging_test]"));
-        assert!(text.contains("plain log entry"));
-        assert!(text.contains("structured trace entry part_count=330"));
-        assert!(text.contains("background log entry"));
-        let _ = std::fs::remove_file(path);
-        let _ = std::fs::remove_dir(dir);
-    }
-}

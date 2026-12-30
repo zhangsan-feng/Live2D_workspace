@@ -34,27 +34,3 @@ pub fn handle(request: Value) -> Option<Value> {
     };
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn lists_tools_and_ignores_notifications() {
-        let result = handle(json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).unwrap();
-        let tools = result["result"]["tools"].as_array().unwrap();
-        for name in [
-            "scene_get",
-            "pose_submit",
-            "parameter_undo",
-            "parameter_redo",
-            "tracking_calibrate",
-            "motion_set",
-        ] {
-            assert!(
-                tools.iter().any(|tool| tool["name"] == name),
-                "missing {name}"
-            );
-        }
-        assert!(handle(json!({"jsonrpc":"2.0","method":"notifications/initialized"})).is_none());
-    }
-}

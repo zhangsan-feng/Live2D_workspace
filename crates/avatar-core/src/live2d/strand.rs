@@ -15,37 +15,43 @@ impl KeepOutZone {
         nx * nx + ny * ny < 1.0
     }
 
-    /// Projects `point` radially to the ellipse boundary when it enters the zone.
+    /// Stops penetrating motion at its first contact with the ellipse. Use the
+    /// authored radius for overlapping vertices so their original silhouette
+    /// is preserved, without a discontinuity at the exclusion boundary.
     #[inline]
     pub fn push_out(&self, rest: [f32; 2], point: [f32; 2]) -> [f32; 2] {
         if self.radius[0] <= 1e-4 || self.radius[1] <= 1e-4 {
             return point;
         }
-        // Never distort vertices authored inside the exclusion ellipse at rest.
-        if self.contains(rest) {
+        let start = std::array::from_fn::<_, 2, _>(|i| {
+            (rest[i] - self.center[i]) / self.radius[i]
+        });
+        let delta = std::array::from_fn::<_, 2, _>(|i| {
+            (point[i] - rest[i]) / self.radius[i]
+        });
+        let start2 = start[0] * start[0] + start[1] * start[1];
+        let radius2 = start2.min(1.0);
+        let a = delta[0] * delta[0] + delta[1] * delta[1];
+        let b = start[0] * delta[0] + start[1] * delta[1];
+        if a <= 1e-12 || b >= 0.0 || radius2 <= 1e-8 {
             return point;
         }
-        let nx = (point[0] - self.center[0]) / self.radius[0];
-        let ny = (point[1] - self.center[1]) / self.radius[1];
-        let d2 = nx * nx + ny * ny;
-        if d2 >= 1.0 {
+        let c = (start2 - radius2).max(0.0);
+        let discriminant = b * b - a * c;
+        if discriminant <= 0.0 {
             return point;
         }
-        if d2 > 1e-8 {
-            let inv = 1.0005 / d2.sqrt();
-            return [
-                self.center[0] + nx * inv * self.radius[0],
-                self.center[1] + ny * inv * self.radius[1],
-            ];
+        // Stable form of the first root. Unlike radial projection of the end
+        // point, this cannot fling a vertex to the opposite side of the eye.
+        let hit = c / (-b + discriminant.sqrt());
+        if hit >= 1.0 {
+            return point;
         }
-        // Fallback direction from rest pose if displaced directly onto center.
-        let rnx = (rest[0] - self.center[0]) / self.radius[0];
-        let rny = (rest[1] - self.center[1]) / self.radius[1];
-        let rd = rnx.hypot(rny).max(1e-4);
-        [
-            self.center[0] + (rnx / rd) * 1.0005 * self.radius[0],
-            self.center[1] + (rny / rd) * 1.0005 * self.radius[1],
-        ]
+        // Allow the authored overlap to move freely near the center, but blend
+        // continuously to full contact protection at the ellipse boundary.
+        let weight = crate::live2d::math::smoothstep01(0.0, 0.65, start2.sqrt());
+        let t = 1.0 - (1.0 - (hit - 1e-4).max(0.0)) * weight;
+        std::array::from_fn(|i| rest[i] + (point[i] - rest[i]) * t)
     }
 }
 

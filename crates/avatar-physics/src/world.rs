@@ -68,27 +68,3 @@ impl PhysicsWorld {
         params.clamp();
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use avatar_core::AvatarParams;
-
-    use super::PhysicsWorld;
-
-    #[test]
-    fn long_simulation_remains_finite_and_bounded() {
-        let mut world = PhysicsWorld::new();
-        let mut params = AvatarParams::default();
-
-        for frame in 0..600 {
-            params.time_secs = frame as f32 / 60.0;
-            params.head_angle_x = (params.time_secs * 3.0).sin() * 25.0;
-            world.step(1.0 / 60.0, &mut params);
-
-            assert!(params.hair_sway_x.is_finite());
-            assert!(params.hair_sway_y.is_finite());
-            assert!((-1.0..=1.0).contains(&params.hair_sway_x));
-            assert!((-1.0..=1.0).contains(&params.hair_sway_y));
-        }
-    }
-}

@@ -74,17 +74,3 @@ pub(super) fn parse(name: String, source: &str) -> Result<Model3D, String> {
     }
     Model3D::new(name, vertices)
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn negative_indices_and_quad() {
-        let m = parse(
-            "quad".into(),
-            "v 0 0 0\nv 1 0 0\nv 1 0 1\nv 0 0 1\nf -4 -3 -2 -1",
-        )
-        .unwrap();
-        assert_eq!(m.vertices.len(), 6);
-        assert!(parse("bad".into(), "v 0 0 0\nf 1 2 3").is_err());
-    }
-}

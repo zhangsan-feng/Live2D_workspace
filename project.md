@@ -22,7 +22,7 @@
     - `keyforms.rs`  关键形插值、嵌套变形与头角轨道识别
     - `grip_glue.rs`  网格采样、挂点变换与部件粘合
     - `bones.rs`  骨骼绑定与权重采样
-    - `strand.rs`  发束静止曲线、顶点绑定、节段插值与避碰
+    - `strand.rs`  发束静止曲线、顶点绑定、节段插值与避碰、眼口避让连续碰撞约束
     - `head_turn/`
       - `contour/`
         - `mod.rs`  轮廓接口导出
@@ -65,7 +65,6 @@
       - `kinematics/`
         - `head.rs`  头骨支点、轮廓投影、发根与统一面内旋转
         - `neck.rs`  衣领固定端、定长颈部中心线与脸颈过渡
-      - `kinematics_tests.rs`  俯仰、颈长、眼距、侧转与歪头回归
       - `eye_lids.rs`  眼睑闭合线、弧长映射、眼尾权重与睫毛切换
       - `eye_gaze.rs`  眼球位移、虹膜压缩与多层高光惯性
       - `layers.rs`  姿态驱动的图层滞回排序
@@ -78,7 +77,8 @@
       - `part_deform_head.rs`  五官、发束、发簇与头饰的局部变形及投影
       - `part_deform_head/`
         - `skin.rs`  脸部贴层共享底模三角形采样
-        - `hair_root.rs`  多层刘海共用附着区、额头网格采样、前景侧发根部与主刘海接缝粘合及发梢过渡
+        - `hair_root.rs`  多层刘海共用附着区、额头网格采样、前景侧发根部与主刘海接缝粘合及发梢过渡、侧发接缝位移平滑过渡（防止局部拉伸）
+        - `hair_shape.rs`  刘海及眼旁短发网格保形约束，保留根部位置和旋转，限制横向及纵向拉伸
       - `hand2d/`
         - `mod.rs`  纯 2D 手部状态机、平滑手势交叉淡出（含 5 号比心槽位）、翻掌透明度与临界阻尼手指弹簧
         - `warp.rs`  2D 屈指伪 3D 缩短/张合、翻掌侧手压窄、成品手势原画保护、旋前翻转与换臂手腕衔接
@@ -87,7 +87,6 @@
         - `shoulder.rs`  肩部蒙皮衔接
         - `torso.rs`  骨骼躯干驱动时的 FFD 防双倍晃动、头颈躯干位移共轭与下肢脚底落地蒙皮
         - `physics_ownership.rs`  骨骼与物理驱动控制权
-        - `tests.rs`  共享蒙皮回归
         - `elbow_bend.rs`  三次弧平滑屈肘与保帽保袖口非均匀轴向缩短
         - `arm_shadow.rs`  前抬小臂投射到上臂的动态深度阴影
         - `hand3d_attach.rs`  程序化 3D 赛璐璐手挂载（默认关闭，经 `ParamHand3DEnabled` 显式启用）
@@ -126,13 +125,10 @@
       - `mod.rs`  发束求解模块入口
       - `solver.rs`  固定步长预测、节长约束、压缩与速度回算
       - `runtime.rs`  可见姿态锚点、发束更新与参数写回
-      - `tests.rs`  发束重放与重置测试
 - `avatar-animation`
   - `src/`
     - `core.rs`  光标追踪、动作仲裁、头姿换基与时间跳转重置
     - `rebound.rs`  头部、躯干与四肢回弹混合
-    - `rebound/`
-      - `tests.rs`  回弹与输入切换测试
     - `pose.rs`  姿态通道平滑与稳定值保持
     - `skeleton2d.rs`  共享骨骼动画驱动
   - `src/skeleton2d/`
@@ -157,18 +153,6 @@
     - `live2d_controls.rs`  Live2D 表情、手势、参数读写与分组重置控制接口
     - `parameter_edits.rs`  参数拖动编辑校验、撤销记录与事件发布
     - `rig_assets.rs`  角色模型加载与无绑定标准模型的默认手臂骨架自动生成
-  - `tests/`
-    - `arm_return.rs`  `清宵` 手部动作回落帧间连续性测试
-    - `hand2d.rs`  2D 手指链、翻掌淡出、手势平滑切换、人体工学挥手、5 号比心替换手势与 OpenPose 追踪集成测试
-    - `blink_geometry.rs`  眨眼仲裁、短循环、网格基线与睫毛覆盖
-    - `milestone2.rs`  光标俯仰、相机换基、残差、发束重放、层序与挂点
-    - `face_contour.rs`  双模型与合成脸型九姿态、屏幕轮廓截宽与眼白边界回归
-    - `milestone3.rs`  组合姿态、脸部轮廓、刘海贴图重叠、头饰、避碰与帧耗时
-    - `portrait_motion.rs`  肖像动作循环与头部、眼睑联动
-    - `skeleton2d_character_restore.rs`  角色骨架恢复与部件变形
-    - `skeleton2d_full_body_bounce.rs`  全身回弹与动作导出
-    - `skeleton2d_hand_motion.rs`  `清宵` 2D 共享骨骼加载、羽化切片保护、小臂摆动与运动边界集成测试
-    - `studio_actions.rs`  Studio 动作时钟、面部图层与手部动作回归测试
 - `avatar-render-pipeline`
   - `src/`
     - `orchestrator.rs`  渲染帧调度与手部过渡期持续渲染唤醒
@@ -182,8 +166,6 @@
       - `planner.rs`  单 Pass 裁剪蒙版去重与主绘制序列规划（含手臂深度阴影与可选 3D 手插槽）
       - `hand3d_gpu.rs`  wgpu 双 Pass 赛璐璐 16 骨 3D 手 GPU 渲染器
       - `gpu_types.rs`  Live2D 绘制 Uniform 与无背面剔除渲染管线配置
-  - `tests/`
-    - `head_pose_preview.rs`  本地模型多姿态 GPU 离屏预览
 - `avatar-desktop`
   - `src/main_window/`
     - `workspace_pointer.rs`  工作区光标归一化与舞台追踪

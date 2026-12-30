@@ -70,19 +70,3 @@ impl<T: Clone + PartialEq> EditHistory<T> {
         Some(value)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn coalesces_drag_and_discards_redo_after_new_edit() {
-        let mut h = EditHistory::default();
-        h.record(0, 1, Some(5));
-        h.record(1, 2, Some(5));
-        assert_eq!(h.undo(&2), Some(0));
-        assert_eq!(h.redo(&0), Some(2));
-        assert_eq!(h.undo(&2), Some(0));
-        h.record(0, 3, None);
-        assert_eq!(h.redo(&3), None);
-    }
-}

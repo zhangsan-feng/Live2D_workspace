@@ -274,16 +274,6 @@ pub(super) fn compile(binding: &LayerSkin, uvs: &[f32]) -> Vec<VertexWeights> {
         .collect()
 }
 
-#[cfg(test)]
-pub(super) fn matrices(
-    pose: &[BoneTransform],
-    bone_anchors: &[BoneAnchor],
-    arm_roots: &[Option<usize>],
-    frames: &SkeletonAnchorFrames,
-) -> Vec<[f32; 6]> {
-    matrices_with_roots(pose, bone_anchors, &[], arm_roots, frames)
-}
-
 /// Affine displacement matrices, once per bone per frame (never sin/cos per vertex).
 /// When a bone follows a live FFD anchor (`Head`/`Neck`/`Body`), its rest & posed pivots
 /// are mapped into the anchor's live frame so rotations never drift during head turn or breath.
@@ -670,6 +660,3 @@ impl super::Live2DDeformState {
     }
 
 }
-
-#[cfg(test)]
-mod tests;

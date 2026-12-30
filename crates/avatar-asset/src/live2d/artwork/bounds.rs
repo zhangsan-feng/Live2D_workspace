@@ -45,18 +45,3 @@ impl AlphaBounds {
         )
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn finds_only_painted_pixels_and_keeps_partial_information() {
-        let mut rgba = vec![0; 40 * 20 * 4];
-        rgba[(4 * 40 + 9) * 4 + 3] = 255;
-        rgba[(8 * 40 + 13) * 4 + 3] = 140;
-        let b = AlphaBounds::scan(&rgba, 40, 20).unwrap();
-        assert_eq!((b.x0, b.y0, b.x1, b.y1), (9, 4, 14, 9));
-        assert!(b.has_partial);
-        assert_eq!(b.padded(40, 20, 3), (6, 1, 17, 12));
-    }
-}

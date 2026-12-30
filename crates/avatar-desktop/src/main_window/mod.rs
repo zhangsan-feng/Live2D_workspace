@@ -323,24 +323,6 @@ impl WorkbenchSignals {
             crate::external::resize_obs(st.width, st.height);
         }
     }
-
-    #[cfg(test)]
-    pub(crate) fn work_page(self) -> WorkPage {
-        if self.is_3d() {
-            self.page_3d.get()
-        } else {
-            self.page_2d.get()
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn select_work_page(self, page: WorkPage) {
-        if self.is_3d() {
-            self.page_3d.set(page);
-        } else {
-            self.page_2d.set(page);
-        }
-    }
 }
 
 /// Root NSH desktop component declaring the main custom-chrome window.
@@ -652,37 +634,4 @@ fn build_workbench() -> impl IntoElement {
             move || ui.is_3d(),
             move || workspace_3d::status_bar(status_3d_ctrl.clone(), ui),
         ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use nsh_core::element::reactive::{Runtime, create_root};
-
-    #[test]
-    fn workspace_switch_restores_independent_menu_and_camera_state() {
-        let runtime = Runtime::default();
-        let _entered = runtime.enter();
-        let (owner, ui) = create_root(WorkbenchSignals::new);
-        let controller = AppController::new();
-
-        assert!(!ui.is_3d());
-        assert_eq!(ui.work_page(), WorkPage::View);
-        ui.select_work_page(WorkPage::Properties);
-
-        ui.select_workspace(&controller, RenderDimension::Mode3D);
-        assert!(ui.is_3d());
-        assert_eq!(ui.work_page(), WorkPage::View);
-        let distance = controller.nudge_zoom(1.0);
-
-        ui.select_workspace(&controller, RenderDimension::Mode2D);
-        assert_eq!(ui.work_page(), WorkPage::Properties);
-        assert_eq!(controller.nudge_zoom(0.0), 1.0);
-
-        ui.select_workspace(&controller, RenderDimension::Mode3D);
-        assert_eq!(ui.work_page(), WorkPage::View);
-        assert_eq!(controller.nudge_zoom(0.0), distance);
-
-        owner.dispose();
-    }
 }

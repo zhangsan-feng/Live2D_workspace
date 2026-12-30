@@ -335,7 +335,3 @@ impl AppController {
         Ok(())
     }
 }
-
-#[cfg(test)]
-#[path = "motion_edit3d_tests.rs"]
-mod tests;

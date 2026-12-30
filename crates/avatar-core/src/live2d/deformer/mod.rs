@@ -453,9 +453,14 @@ impl Live2DDeformState {
         if kin.surface.is_some() {
             part_deform_head::hair_root::attach_fringe(&mut self.parts, &self.fringe_indices, &kin);
         }
+        let (_, hair_scale) = kin.body_shift.project(kin.live_head_x, kin.live_head_y, 1.0);
         if !self.fringe_indices.is_empty() {
+            part_deform_head::hair_shape::preserve_fringe(
+                &mut self.parts, &self.fringe_indices, hair_scale,
+            );
             part_deform_head::hair_root::attach_side_to_fringe(&mut self.parts, &self.fringe_indices);
         }
+        part_deform_head::hair_shape::preserve_side_locks(&mut self.parts, &self.anchors, hair_scale);
         self.deform_hands();
         self.apply_grips(&kin);
         self.apply_glues(params);

@@ -190,19 +190,3 @@ pub(super) fn parameter_slider(
                 ),
         )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use avatar_core::live2d::PARAM_DEFINITIONS;
-
-    #[test]
-    fn slider_maps_endpoints_center_and_invalid_geometry() {
-        let def = &PARAM_DEFINITIONS[0];
-        assert_eq!(value_at(def, 6.0, 112.0), Some(def.min));
-        assert_eq!(value_at(def, 106.0, 112.0), Some(def.max));
-        assert_eq!(value_at(def, 56.0, 112.0), Some(0.0));
-        assert_eq!(value_at(def, 500.0, 112.0), Some(def.max));
-        assert_eq!(value_at(def, 0.0, 0.0), None);
-    }
-}

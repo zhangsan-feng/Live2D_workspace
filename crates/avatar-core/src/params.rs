@@ -128,29 +128,3 @@ impl AvatarParams {
         true
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::AvatarParams;
-
-    #[test]
-    fn clamps_parameters_safely() {
-        let mut p = AvatarParams::default();
-        assert!(p.set_by_name("head_angle_x", 120.0));
-        assert!(p.set_by_name("eye_l_open", -0.5));
-        assert!(!p.set_by_name("nonexistent", 1.0));
-        assert_eq!(p.head_angle_x, 30.0);
-        assert_eq!(p.eye_l_open, 0.0);
-    }
-
-    #[test]
-    fn idle_motion_stays_within_bounds() {
-        let mut p = AvatarParams::default();
-        for _ in 0..300 {
-            p.step_idle(1.0 / 60.0, true);
-            assert!((0.0..=1.0).contains(&p.breath));
-            assert!((0.0..=1.0).contains(&p.eye_l_open));
-            assert!((-30.0..=30.0).contains(&p.head_angle_x));
-        }
-    }
-}

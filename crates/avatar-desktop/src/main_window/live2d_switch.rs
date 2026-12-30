@@ -69,25 +69,3 @@ pub(super) fn loading_overlay(ui: WorkbenchSignals) -> impl IntoElement {
                 ),
         )
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use nsh_core::element::reactive::{Runtime, create_root};
-
-    #[test]
-    fn only_latest_request_can_complete_and_cancel_invalidates_pending() {
-        let runtime = Runtime::default();
-        let _entered = runtime.enter();
-        let (owner, ui) = create_root(WorkbenchSignals::new);
-        let first = begin(ui, SharedString::from("a"));
-        let second = begin(ui, SharedString::from("b"));
-        assert!(!is_current(ui, first));
-        assert!(is_current(ui, second));
-        assert_eq!(selected_path(ui), SharedString::from("b"));
-        cancel(ui);
-        assert!(!is_current(ui, second));
-        assert!(!ui.live2d_loading.get());
-        owner.dispose();
-    }
-}

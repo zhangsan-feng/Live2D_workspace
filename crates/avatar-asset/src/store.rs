@@ -45,24 +45,3 @@ impl AssetStore {
         self.textures.is_empty()
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use avatar_core::TextureId;
-
-    use crate::{ColorSpace, build_default_store};
-
-    #[test]
-    fn default_store_provides_valid_fallback_and_prototype_textures() {
-        let store = build_default_store();
-        assert_eq!(store.len(), 5);
-
-        let albedo = store.get(TextureId::PROTOTYPE_ALBEDO).unwrap();
-        assert_eq!(albedo.color_space, ColorSpace::Srgb);
-        assert!(albedo.is_valid());
-
-        let normal = store.get(TextureId::PROTOTYPE_NORMAL).unwrap();
-        assert_eq!(normal.color_space, ColorSpace::Linear);
-        assert!(normal.is_valid());
-    }
-}

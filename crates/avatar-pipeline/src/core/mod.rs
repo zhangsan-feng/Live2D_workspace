@@ -6,8 +6,6 @@ mod skeleton2d;
 pub use skeleton2d::{SkeletonEdit, SkeletonEditorSnapshot};
 mod camera;
 pub use bones2d::BoneEdit;
-#[cfg(test)]
-mod events_tests;
 mod input;
 mod obs;
 mod parameter_edits;

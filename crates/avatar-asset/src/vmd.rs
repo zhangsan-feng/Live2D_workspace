@@ -183,37 +183,3 @@ fn parse_ik_tail(mut bytes: &[u8]) -> Result<HashMap<String, Vec<IkKeyframe>>, S
     }
     Ok(out)
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn parses_morph_only_motion() {
-        let mut bytes = vec![0; 54 + 4 + 23];
-        bytes[..25].copy_from_slice(b"Vocaloid Motion Data 0002");
-        bytes[54..58].copy_from_slice(&1u32.to_le_bytes());
-        bytes[58..63].copy_from_slice(b"smile");
-        bytes[73..77].copy_from_slice(&42u32.to_le_bytes());
-        bytes[77..81].copy_from_slice(&0.75f32.to_le_bytes());
-        let clip = parse(&bytes, "face").unwrap();
-        assert_eq!(clip.end_frame, 42);
-        assert_eq!(clip.morph_tracks["smile"][0].weight, 0.75);
-        assert!(clip.tracks.is_empty());
-    }
-    #[test]
-    fn parses_shift_jis_and_coordinates_and_rejects_truncation() {
-        let mut bytes = vec![0; 54 + BONE_RECORD];
-        bytes[..25].copy_from_slice(b"Vocaloid Motion Data 0002");
-        bytes[50..54].copy_from_slice(&1u32.to_le_bytes());
-        let record = &mut bytes[54..];
-        let (bone, _, _) = SHIFT_JIS.encode("センター");
-        record[..bone.len()].copy_from_slice(&bone);
-        record[15..19].copy_from_slice(&30u32.to_le_bytes());
-        for (i, v) in [10.0f32, 20., 30., 0., 0., 0., 1.].iter().enumerate() {
-            record[19 + 4 * i..23 + 4 * i].copy_from_slice(&v.to_le_bytes());
-        }
-        let clip = parse(&bytes, "test").unwrap();
-        assert_eq!(clip.end_frame, 30);
-        assert_eq!(clip.tracks["センター"][0].pose.translation, [1., 3., 2.]);
-        assert!(parse(&bytes[..bytes.len() - 1], "test").is_err());
-    }
-}

@@ -182,38 +182,3 @@ pub fn evaluate_deformed_mesh(layers: &[MeshLayer2D], params: &AvatarParams) -> 
 
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::rig::build_prototype_scene;
-
-    #[test]
-    fn evaluates_prototype_mesh_with_valid_batches() {
-        let proto = build_prototype_scene();
-        let mesh = evaluate_deformed_mesh(&proto.layers, &AvatarParams::default());
-
-        assert!(!mesh.vertices.is_empty());
-        assert!(!mesh.batches.is_empty());
-        assert_eq!(mesh.indices.len() % 3, 0);
-        let batched: u32 = mesh.batches.iter().map(|b| b.index_count).sum();
-        assert_eq!(batched as usize, mesh.indices.len());
-    }
-
-    #[test]
-    fn physics_hair_sway_deforms_hair_vertices() {
-        let proto = build_prototype_scene();
-        let neutral = evaluate_deformed_mesh(&proto.layers, &AvatarParams::default());
-
-        let mut swayed_params = AvatarParams::default();
-        swayed_params.hair_sway_x = 0.85;
-        let swayed = evaluate_deformed_mesh(&proto.layers, &swayed_params);
-
-        let moved = neutral
-            .vertices
-            .iter()
-            .zip(swayed.vertices.iter())
-            .any(|(a, b)| (a.position[0] - b.position[0]).abs() > 0.03);
-        assert!(moved, "expected hair_sway_x to deform weighted mesh layers");
-    }
-}

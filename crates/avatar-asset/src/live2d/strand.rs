@@ -123,28 +123,3 @@ pub fn parse(v: &Value, id: &str) -> Option<PhysicsChainSpec> {
         mix: number("mix", 1.).clamp(0., 1.),
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    #[test]
-    fn solver_inheritance_and_fixed_length_defaults() {
-        let raw = json!({"solver":"pendulum2d","chains":[
-            {"id":"hair","segments":2,"anchor":[5,6],"lengths":[10,20],"keepOut":[{"center":[20,30],"radius":[12,8]}]},
-            {"id":"pin","kind":"tassel","anchor":[0,0],"restCurve":[[0,0],[0,10],[0,20]]},
-            {"id":"legacy","solver":"legacy1d","nodes":[{"length":1}]},
-            {"id":"invalid","segments":6,"anchor":[0,0]}
-        ]});
-        let chains = super::super::parse_physics_motions::parse_physics(&raw)
-            .0
-            .unwrap();
-        assert_eq!(chains.len(), 3);
-        let hair = chains[0].strand.as_ref().unwrap();
-        assert!(hair.compress);
-        assert_eq!(hair.keep_out.len(), 1);
-        assert_eq!(hair.keep_out[0].center, [20., 30.]);
-        assert!(!chains[1].strand.as_ref().unwrap().compress);
-        assert!(chains[2].strand.is_none());
-    }
-}

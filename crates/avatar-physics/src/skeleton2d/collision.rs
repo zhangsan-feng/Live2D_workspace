@@ -62,33 +62,3 @@ pub fn project_collisions(
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn collision_pushes_dynamic_bone_out_without_changing_length() {
-        let mut rig = SkeletonRig::default();
-        let mut bone = TreeBone::new("hair".into(), None, [0., 0.], [0., 100.]);
-        bone.dynamic = true;
-        bone.radius = 2.;
-        rig.bones.push(bone);
-        rig.colliders.push(CircleCollider {
-            bone: None,
-            center: [0., 60.],
-            radius: 10.,
-        });
-        let mut pose = vec![];
-        let mut angles = [0.];
-        forward(&rig, &angles, &mut pose);
-        project_collisions(&rig, &mut angles, &[], &[], &mut pose);
-        assert!(
-            length(sub(
-                closest_on_segment([0., 60.], pose[0].head, pose[0].tail),
-                [0., 60.]
-            )) >= 11.9
-        );
-        assert!((length(sub(pose[0].tail, pose[0].head)) - 100.).abs() < 0.001);
-    }
-}

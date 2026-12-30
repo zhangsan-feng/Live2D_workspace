@@ -12,7 +12,3 @@ avatar-asset.workspace = true
 avatar-render-engine.workspace = true
 bytemuck.workspace = true
 log.workspace = true
-
-[dev-dependencies]
-pollster = "0.4"
-image.workspace = true

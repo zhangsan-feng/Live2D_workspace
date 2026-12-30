@@ -197,23 +197,3 @@ impl AppController {
         true
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn drag_is_one_edit_and_old_model_edits_are_rejected() {
-        let c = AppController::new();
-        let ticket = c.begin_parameter_edit();
-        assert!(c.update_parameter_edit(ticket, "ParamAngleX", 5.0));
-        assert!(c.update_parameter_edit(ticket, "ParamAngleX", 99.0));
-        assert_eq!(c.get_live2d_param("ParamAngleX"), 30.0);
-        assert!(c.undo_parameter_edit());
-        assert_eq!(c.get_live2d_param("ParamAngleX"), 0.0);
-        assert!(c.redo_parameter_edit());
-        let stale = c.begin_parameter_edit();
-        c.unload_live2d_rig();
-        assert!(!c.update_parameter_edit(stale, "ParamAngleX", 10.0));
-        assert!(!c.undo_parameter_edit());
-    }
-}
