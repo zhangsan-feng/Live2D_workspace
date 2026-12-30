@@ -285,6 +285,8 @@ pub fn generate_default_skeleton(manifest: &RigManifest) -> SkeletonRig {
     }
 
     super::bind_hand_fingers(&mut b.rig, &manifest.parts);
+    super::ensure_leg_bones(&mut b.rig, &manifest.parts);
+    super::bind_torso_drivers(&mut b.rig);
     b.rig
 }
 
@@ -298,6 +300,8 @@ pub fn generate_arm_skeleton(manifest: &RigManifest) -> SkeletonRig {
     let right = build_arm_rig(&mut b, manifest, None, false, anchors.has_arm_r.then_some(anchors.arm_r_root), radius);
     bind_arms(&mut b, manifest, None, &left, &right);
     super::bind_hand_fingers(&mut b.rig, &manifest.parts);
+    super::ensure_leg_bones(&mut b.rig, &manifest.parts);
+    super::bind_torso_drivers(&mut b.rig);
     b.rig
 }
 

@@ -189,6 +189,39 @@ pub(super) fn controls(
     }
 
     let branch = subtree_bones(&snap.rig, bone_id);
+    let parent_name = snap
+        .rig
+        .bones
+        .get(bone_id)
+        .map(|b| b.name.as_str())
+        .unwrap_or("当前骨");
+    card = card.child(
+        view()
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(3.0))
+            .child(t.button(
+                format!("挂到「{}」下建物理子骨", parent_name),
+                SkeletonEdit::CreateLayerBone {
+                    parent: Some(bone_id),
+                    layer: part.id.clone(),
+                    name: part.name_zh.clone(),
+                    bounds: part.bounds,
+                    dynamic: true,
+                },
+            ))
+            .child(t.button(
+                format!("挂到「{}」下建控制子骨", parent_name),
+                SkeletonEdit::CreateLayerBone {
+                    parent: Some(bone_id),
+                    layer: part.id.clone(),
+                    name: part.name_zh.clone(),
+                    bounds: part.bounds,
+                    dynamic: false,
+                },
+            )),
+    );
     if bound {
         card = card.child(
             view()

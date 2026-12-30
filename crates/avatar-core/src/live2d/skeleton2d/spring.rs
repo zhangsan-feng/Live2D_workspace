@@ -270,6 +270,12 @@ impl BoneParamDriver {
         }
     }
 
+    pub fn with_translation(mut self, translate_x: f32, translate_y: f32) -> Self {
+        self.translate_x = translate_x;
+        self.translate_y = translate_y;
+        self
+    }
+
     pub fn with_spring(mut self, freq_hz: f32, damping: f32, response: f32) -> Self {
         self.spring_freq = freq_hz;
         self.spring_damping = damping;

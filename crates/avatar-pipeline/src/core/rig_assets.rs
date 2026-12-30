@@ -67,6 +67,7 @@ impl AppController {
             scene.live2d.skeleton = std::sync::Arc::new(skeleton);
             scene.live2d.skeleton_revision = 0;
             scene.live2d.skeleton_authored = skeleton_pose.clone();
+            scene.live2d.skeleton_driven = skeleton_pose.clone();
             scene.live2d.skeleton_pose = skeleton_pose;
             scene.live2d.model_revision = scene.live2d.model_revision.wrapping_add(1);
             scene.live2d.input.reset_tracking();
@@ -114,6 +115,7 @@ impl AppController {
             scene.live2d.skeleton = Default::default();
             scene.live2d.skeleton_revision = 0;
             scene.live2d.skeleton_authored = Default::default();
+            scene.live2d.skeleton_driven = Default::default();
             scene.live2d.skeleton_pose = Default::default();
             scene.live2d.model_revision = scene.live2d.model_revision.wrapping_add(1);
             scene.live2d.input.reset_tracking();

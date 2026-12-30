@@ -28,6 +28,10 @@ pub fn parse(root: &Value) -> FaceTurn {
     config.chin_height = number(&v["chinHeight"], 1.).clamp(0.5, 2.);
     config.fair_outline = number(&v["fairOutline"], 0.7).clamp(0.2, 1.);
     config.perspective = number(&v["perspective"], 0.12).clamp(0., 0.45);
+    config.yaw_relief = number(&v["yawRelief"], config.yaw_relief).clamp(0., 1.);
+    config.feature_falloff = number(&v["featureFalloff"], config.feature_falloff).clamp(0., 1.);
+    config.residual_gain = number(&v["residualGain"], config.residual_gain).clamp(0., 1.);
+    config.root_blend = number(&v["rootBlend"], config.root_blend).clamp(0.25, 3.);
     if let Some(model) = v["hairModel"].as_str() {
         config.hair_model = model.to_owned();
     }
@@ -48,6 +52,27 @@ pub fn parse(root: &Value) -> FaceTurn {
             }
         }
     }
+    let contour = &v["contour"];
+    let cfg = &mut config.contour;
+    cfg.enabled = contour
+        .as_bool()
+        .or_else(|| contour["enabled"].as_bool())
+        .unwrap_or(true);
+    macro_rules! setting {
+        ($key:literal,$field:ident,$limit:expr) => {
+            cfg.$field = number(&contour[$key], cfg.$field).clamp(0., $limit);
+        };
+    }
+    setting!("nearCheek", near_cheek, 0.3);
+    setting!("farCheek", far_cheek, 0.2);
+    setting!("jawWidth", jaw_width, 0.35);
+    setting!("chinShift", chin_shift, 0.3);
+    setting!("chinLift", chin_lift, 0.08);
+    setting!("pitchRoundness", pitch_roundness, 0.25);
+    setting!("anchor", anchor, 1.);
+    setting!("jawSpread", jaw_spread, 1.);
+    setting!("chinDropLimit", chin_drop_limit, 0.12);
+    setting!("jawAnchor", jaw_anchor, 1.);
     config
 }
 
@@ -56,6 +81,8 @@ pub fn part(v: &Value) -> PartTurn {
     let angle = number(&layer["threshold"], number(&layer["angle"], 0.));
     let shift = number(&layer["shift"], number(layer, 0.));
     PartTurn {
+        local_shape: (v["localShape"].as_bool() == Some(true))
+            .then(|| number(&v["weight"], 1.).clamp(0., 1.)),
         legacy: v["projection"].as_str() == Some("legacy"),
         depth: v["depth"].as_f64().map(|n| n as f32),
         strand: v["strand"].as_str().map(str::to_owned),

@@ -1,23 +1,31 @@
 //! Per-frame forward kinematics, body/neck/head projection, bust field, and shared 4x4 warps.
 
+mod head;
+mod neck;
+
 use super::anchors::UnifiedAnchors;
 use crate::live2d::{
     manifest::{JawMeshConfig, MouthProfile, PartBounds, RigManifest},
     math::{
         BodyShift, MouthDetail, SIMPLE_HEAD_TURN_RAD, TongueFrame, clamp01, compute_jaw_drive,
         compute_mouth_open_alpha, compute_pout_blend, eval_bezier_path_1d,
-        eval_default_face_extra_jaw_delta_y, eval_jaw_mesh_delta_y, project_simple_head_point,
-        simple_head_layer_depth, smoothstep01,
+        eval_default_face_extra_jaw_delta_y, eval_jaw_mesh_delta_y,
+        smoothstep01,
     },
     params::Live2DParams,
     roles::PartRole,
 };
 
+
 /// Frame-constant kinematic values computed once per frame before deforming all parts.
 #[derive(Debug, Clone)]
 pub struct FrameKinematics {
     pub turn_on: bool,
+    pub contour: Option<crate::live2d::head_turn::contour::Mapping>,
+    pub skull: Option<crate::live2d::head_turn::SkullSurface>,
     pub surface: Option<crate::live2d::head_turn::Surface>,
+    pub(super) scalp_depth: f32,
+    pub(super) root_blend: f32,
     pub depth: Option<f32>,
     pub eye_depth: Option<f32>,
     pub time_secs: f32,
@@ -37,7 +45,11 @@ pub struct FrameKinematics {
     pub neck_collar_y: f32,
     pub neck_span: f32,
     pub neck_half_width: f32,
+    neck_sin: f32,
+    neck_cos: f32,
+    live_collar: [f32; 2],
     pub chest_top_y: f32,
+    projected_pivot: [f32; 2],
     pub head_base_x: f32,
     pub head_base_y: f32,
     pub upper_span: f32,
@@ -199,8 +211,12 @@ impl FrameKinematics {
 
         let mut kin = Self {
             turn_on,
+            contour: None,
+            skull: None,
             surface: None,
             depth: None,
+            scalp_depth: anchors.scalp_depth,
+            root_blend: manifest.face_turn.root_blend,
             eye_depth: manifest.face_turn.eye_depth,
             time_secs,
             ax,
@@ -219,14 +235,18 @@ impl FrameKinematics {
             neck_collar_y,
             neck_span,
             neck_half_width,
+            neck_sin: 0.0,
+            neck_cos: 1.0,
+            live_collar: [neck_base_x, neck_collar_y],
             chest_top_y,
+            projected_pivot: [head_base_x, head_base_y],
             head_base_x,
             head_base_y,
             upper_span,
             live_neck_x: neck_base_x,
             live_neck_y: neck_base_y,
             live_body_roll_at_neck: 0.0,
-            neck_roll: az_rad * 0.32,
+            neck_roll: 0.0,
             neck_follow_x: ax * 6.5,
             collar_pinned,
             live_head_x: head_base_x,
@@ -298,43 +318,9 @@ impl FrameKinematics {
             skirt_sway_row_diff: [0.0; 4],
         };
 
-        let [lnx, lny] = kin.eval_body_point(neck_base_x, neck_base_y, 1.0, true);
-        kin.live_neck_x = lnx;
-        kin.live_neck_y = lny;
+        kin.prepare_neck();
 
-        let neck_uw = ((body_pivot_y - neck_base_y) / upper_span).clamp(0.0, 1.05);
-        let neck_roll_w = (0.32 + 0.68 * neck_uw).min(1.0);
-        kin.live_body_roll_at_neck = bz_rad * 0.52 * neck_roll_w;
-        kin.body_roll_at_head = kin.live_body_roll_at_neck;
-
-        let neck_len_scale = 1.0 + ay * 0.14;
-        let neck_vec_x = head_base_x - neck_base_x + kin.neck_follow_x;
-        let neck_vec_y = (head_base_y - neck_base_y) * neck_len_scale;
-        let [lhx, lhy] = rotate_2d(
-            lnx + neck_vec_x,
-            lny + neck_vec_y,
-            lnx,
-            lny,
-            kin.body_roll_at_head + kin.neck_roll,
-        );
-        kin.live_head_x = lhx;
-        kin.live_head_y = lhy;
-
-        let mut total_head_roll = kin.body_roll_at_head + az_rad * 0.78;
-        let face = &manifest.face_turn;
-        if turn_on && face.version == 2 {
-            let [yaw,pitch,roll] = face.world(p).degrees();
-            let center = [head_base_x, head_base_y-simple_span];
-            let radius = [simple_span*1.2,simple_span*1.5];
-            kin.surface = Some(crate::live2d::head_turn::Surface::new(
-                face, center, radius, [yaw*hr.x,pitch*hr.y,roll*hr.z],
-            ));
-            total_head_roll = (roll*hr.z).to_radians();
-        }
-        let (shr, chr) = total_head_roll.sin_cos();
-        kin.cos_head_roll = chr;
-        kin.sin_head_roll = shr;
-        kin.head_own_roll = total_head_roll - kin.body_roll_at_head;
+        kin.prepare_head(manifest, p);
 
         let smile_closed_l = if kin.smile_l > 0.76 && kin.open_l < 0.45 {
             (kin.smile_l - 0.76) / 0.24
@@ -446,8 +432,10 @@ impl FrameKinematics {
         kin.face_warp_dy[11] = kin.cheek_puff * 2.5;
         kin.face_warp_dx[12] = -puff_x * 0.4;
         kin.face_warp_dx[15] = puff_x * 0.4;
-        kin.face_warp_dy[13] = kin.jaw_drop_px;
-        kin.face_warp_dy[14] = kin.jaw_drop_px;
+        if kin.contour.is_none() {
+            kin.face_warp_dy[13] = kin.jaw_drop_px;
+            kin.face_warp_dy[14] = kin.jaw_drop_px;
+        }
 
         let s1 = p.get("ParamHairBack1") * 19.0;
         let s2 = p.get("ParamHairBack2") * 36.0;
@@ -529,124 +517,24 @@ impl FrameKinematics {
         rotate_2d(nx, ny, self.body_pivot_x, self.body_pivot_y, roll_theta)
     }
 
-    /// Smooth attachment weight: the collar stays in body space, the upper
-    /// neck follows the same projected head frame, and the shoulders stay put.
-    #[inline]
-    pub fn neck_attachment_weight(&self, x: f32, y: f32) -> f32 {
-        let t = ((self.neck_collar_y - y) / self.neck_span).clamp(0.0, 1.0);
-        let vertical = t * t * (3.0 - 2.0 * t);
-        let center_x = self.neck_base_x + (self.head_base_x - self.neck_base_x) * t;
-        let lateral = 1.0 - smoothstep01(
-            self.neck_half_width,
-            self.neck_half_width * 1.5,
-            (x - center_x).abs(),
-        );
-        vertical * lateral
-    }
-
-    #[inline]
-    pub fn apply_neck_deform(&self, x: f32, y: f32) -> [f32; 2] {
-        let body = self.eval_body_point(x, y, 1.0, true);
-        let weight = self.neck_attachment_weight(x, y);
-        if weight <= 0.0 {
-            return body;
-        }
-        let head = self.apply_head_transform(x, y, PartRole::FaceBase);
-        [
-            body[0] + (head[0] - body[0]) * weight,
-            body[1] + (head[1] - body[1]) * weight,
-        ]
-    }
-
-    #[inline]
-    pub fn apply_head_transform(&self, x: f32, y: f32, role: PartRole) -> [f32; 2] {
-        let depth = self.depth.unwrap_or_else(|| simple_head_layer_depth(role));
-        if let Some(surface) = self.surface {
-            return self.place(surface.project([x,y],depth,None));
-        }
-        let proj = project_simple_head_point(
-            x,
-            y,
-            self.head_base_x,
-            self.head_base_y,
-            self.simple_span,
-            self.simple_cos_yaw,
-            self.simple_sin_yaw,
-            self.simple_pitch,
-            depth,
-        );
-        self.place(proj)
-    }
-
-    /// Base layers in the same frame, before the authored deformer residual.
-    pub fn compare_head_bases(&self, point: [f32; 2], role: PartRole) -> [[f32; 2]; 2] {
-        let mut legacy = self.clone();
-        legacy.surface = None;
-        [
-            legacy.apply_head_transform(point[0],point[1],role),
-            self.apply_head_transform(point[0],point[1],role),
-        ]
-    }
-
-    fn place(&self, proj: [f32; 2]) -> [f32; 2] {
-        let rx = proj[0] - self.head_base_x;
-        let ry = proj[1] - self.head_base_y;
-        [
-            self.live_head_x + rx * self.cos_head_roll - ry * self.sin_head_roll,
-            self.live_head_y + rx * self.sin_head_roll + ry * self.cos_head_roll,
-        ]
-    }
-
-    /// Project each eye as a coherent local plane. The centers follow the
-    /// head dome, but both eye assemblies share the same local foreshortening.
-    #[inline]
-    pub(super) fn apply_eye_transform(&self, x: f32, y: f32, is_left: bool) -> [f32; 2] {
-        let [ex, ey] = self.eye_centers[if is_left { 0 } else { 1 }];
-        if let Some(surface) = self.surface {
-            let depth = self.eye_depth.unwrap_or_else(|| simple_head_layer_depth(PartRole::EyeSclera));
-            return self.place(surface.project([x,y],depth,Some([ex,ey])));
-        }
-        let [cx, cy] = self.apply_head_transform(ex, ey, PartRole::EyeSclera);
-        let dx = (x - ex) * self.simple_cos_yaw;
-        let dy = y - ey;
-        [
-            cx + dx * self.cos_head_roll - dy * self.sin_head_roll,
-            cy + dx * self.sin_head_roll + dy * self.cos_head_roll,
-        ]
-    }
-
-    #[inline]
-    pub fn strand_root(&self, anchor: [f32; 2], tangent: [f32; 2]) -> ([f32; 2], f32) {
-        let [dx,dy] = tangent;
-        let length = dx.hypot(dy);
-        let position = self.apply_head_transform(anchor[0],anchor[1],PartRole::HairSide);
-        let end = self.apply_head_transform(anchor[0]+dx/length,anchor[1]+dy/length,PartRole::HairSide);
-        let angle = (end[1]-position[1]).atan2(end[0]-position[0])-dy.atan2(dx);
-        (position,angle)
-    }
-
-    pub fn relax_hair(&self, x: f32, y: f32, rest_y: f32) -> [f32; 2] {
-        if self.hang_span <= 0.0 {
-            return [x, y];
-        }
-        let below = (rest_y - self.neck_base_y).max(0.0);
-        if let Some(hang) = self.hair_hang {
-            let weight = (below / (4.0 * self.hang_span)).min(1.0);
-            let w = hang * weight * weight * (3.0 - 2.0 * weight);
-            rotate_2d(x, y, self.live_head_x, self.live_head_y, -self.head_own_roll * w)
-        } else {
-            let weight = (below / (2.0 * self.hang_span)).min(1.0);
-            [
-                x + below * self.sin_head_roll * weight * 0.58,
-                y + below * (1.0 - self.cos_head_roll) * weight * 0.58,
-            ]
-        }
-    }
-
     #[inline]
     pub fn jaw_delta_y(&self, x: f32, y: f32, default_bounds: Option<PartBounds>) -> f32 {
         if let Some(jm) = self.jaw_mesh {
-            eval_jaw_mesh_delta_y(x, y, self.jaw_center_x, jm, self.jaw_mesh_delta_px)
+            let drop = eval_jaw_mesh_delta_y(x, y, self.jaw_center_x, jm, self.jaw_mesh_delta_px);
+            if let Some(mapping) = &self.contour {
+                let shared = eval_jaw_mesh_delta_y(
+                    self.jaw_center_x, y, self.jaw_center_x, jm, self.jaw_mesh_delta_px,
+                );
+                let spread = mapping.settings.jaw_spread;
+                return mapping.jaw_drop(
+                    x, y, self.jaw_center_x, jm.width, drop * (1. - spread) + shared * spread,
+                );
+            }
+            drop
+        } else if let Some(mapping) = &self.contour {
+            let p = &mapping.profile;
+            let drop = self.jaw_drop_px * smoothstep01(p.jaw, p.chin, y);
+            mapping.jaw_drop(x, y, self.jaw_center_x, p.width, drop)
         } else if let Some(fb) = default_bounds {
             eval_default_face_extra_jaw_delta_y(x, y, fb, self.jaw_drop_px)
         } else {

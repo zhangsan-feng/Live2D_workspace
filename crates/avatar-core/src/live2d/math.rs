@@ -7,9 +7,7 @@ use super::{
 
 pub const SIMPLE_HEAD_TURN_RAD: f32 = 0.50;
 const DOME_SATURATION: f32 = 0.25;
-const PITCH_SHIFT_BASE: f32 = 0.14;
-const PITCH_SHIFT_DEPTH: f32 = 0.08;
-const PITCH_CURVE_COEFF: f32 = 0.045;
+const PITCH_SHIFT_DEPTH: f32 = 0.66;
 const SOFT_KNEE: f32 = 0.75;
 
 #[inline]
@@ -175,9 +173,8 @@ pub fn project_simple_head_point(
     let inv_denom = 1.0 / (1.0 + DOME_SATURATION * u2);
     let z = -0.5 * u2 * inv_denom;
     let u_prime = u * cos_yaw + (z + depth_z) * sin_yaw;
-    let v_prime = v
-        - clamped_pitch * (PITCH_SHIFT_BASE + PITCH_SHIFT_DEPTH * depth_z)
-        + clamped_pitch * PITCH_CURVE_COEFF * u2 * inv_denom;
+    // The neck pivot has zero depth. Only the forward relief moves on pitch.
+    let v_prime = v - clamped_pitch * PITCH_SHIFT_DEPTH * depth_z;
     [x0 + u_prime * span, y0 + v_prime * span]
 }
 
@@ -598,6 +595,18 @@ pub fn hash_id_to_phase(id: &str) -> f32 {
         .strip_suffix("_upper")
         .or_else(|| id.strip_suffix("_lower"))
         .unwrap_or(id);
+    // Feathered tile slices (`hair_bangs_2..16`, `hair_bangs_center_2..3`, `back_hair_2..18`)
+    // belong to the same continuous artwork and must share one phase so tile seams never split.
+    let key = match key.rsplit_once('_') {
+        Some((stem, suffix))
+            if !stem.is_empty()
+                && !suffix.is_empty()
+                && suffix.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            stem
+        }
+        _ => key,
+    };
     let mut h: u32 = 2166136261;
     for b in key.bytes() {
         h ^= u32::from(b);

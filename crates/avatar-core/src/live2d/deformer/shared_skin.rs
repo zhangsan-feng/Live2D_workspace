@@ -15,6 +15,7 @@ mod elbow_bend;
 mod hand3d_attach;
 mod physics_ownership;
 mod shoulder;
+pub(super) mod torso;
 pub(super) use shoulder::ShoulderAttachment;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -129,10 +130,14 @@ pub(super) struct SkinCache {
     pub rig: Arc<SkeletonRig>,
     pub parts: Vec<Option<Vec<VertexWeights>>>,
     pub bone_anchors: Vec<BoneAnchor>,
+    pub bone_anchor_roots: Vec<Option<usize>>,
     pub bone_arm_roots: Vec<Option<usize>>,
     pub bone_arm_forearms: Vec<Option<usize>>,
     /// `(hand_bone_idx, arm_root_idx)` for `[Right, Left]` when articulated hands exist.
     pub bone_hand_sides: [Option<(usize, usize)>; 2],
+    pub rig_drives_body: bool,
+    pub body_root_bone: Option<usize>,
+    pub lower_body_foot_y: f32,
     pub part_arm_roots: Vec<Option<usize>>,
     pub part_upper_only: Vec<bool>,
     pub part_arm_segment: Vec<ArmSegmentKind>,
@@ -269,12 +274,23 @@ pub(super) fn compile(binding: &LayerSkin, uvs: &[f32]) -> Vec<VertexWeights> {
         .collect()
 }
 
-/// Affine displacement matrices, once per bone per frame (never sin/cos per vertex).
-/// When a bone follows a live FFD anchor (`Head`/`Neck`/`Body`), its rest & posed pivots
-/// are mapped into the anchor's live frame so rotations never drift during head turn or breath.
+#[cfg(test)]
 pub(super) fn matrices(
     pose: &[BoneTransform],
     bone_anchors: &[BoneAnchor],
+    arm_roots: &[Option<usize>],
+    frames: &SkeletonAnchorFrames,
+) -> Vec<[f32; 6]> {
+    matrices_with_roots(pose, bone_anchors, &[], arm_roots, frames)
+}
+
+/// Affine displacement matrices, once per bone per frame (never sin/cos per vertex).
+/// When a bone follows a live FFD anchor (`Head`/`Neck`/`Body`), its rest & posed pivots
+/// are mapped into the anchor's live frame so rotations never drift during head turn or breath.
+pub(super) fn matrices_with_roots(
+    pose: &[BoneTransform],
+    bone_anchors: &[BoneAnchor],
+    bone_anchor_roots: &[Option<usize>],
     arm_roots: &[Option<usize>],
     frames: &SkeletonAnchorFrames,
 ) -> Vec<[f32; 6]> {
@@ -289,7 +305,15 @@ pub(super) fn matrices(
                 .and_then(|root| frames.arms.get(root).copied())
                 .unwrap_or_else(|| frames.frame_for(anchor));
             let rest_head = frame.transform(b.rest_head);
-            let head = frame.transform(b.head);
+            let anchor_root = bone_anchor_roots.get(i).copied().flatten();
+            let head = torso::resolve_live_head(
+                *b,
+                pose,
+                anchor,
+                anchor_root,
+                frame,
+                frames.body,
+            );
             if b.projection.is_some() || !b.is_unit_scale() {
                 // Conjugate the limb's nonuniform projection or axial squash/stretch
                 // by the live anchor frame so joints and child chains meet exactly.
@@ -453,6 +477,15 @@ impl super::Live2DDeformState {
         cache.bone_anchors = (0..rig.bones.len())
             .map(|i| rig.effective_anchor(i))
             .collect();
+        cache.bone_anchor_roots = torso::anchor_root_bones(rig, &cache.bone_anchors);
+        cache.rig_drives_body = crate::live2d::skeleton2d::rig_drives_body(rig);
+        cache.body_root_bone = crate::live2d::skeleton2d::find_body_root(rig);
+        cache.lower_body_foot_y = self
+            .parts
+            .iter()
+            .filter(|p| p.role == super::PartRole::LowerBody)
+            .map(|p| p.meta.bounds.y + p.meta.bounds.h)
+            .fold(0.0f32, f32::max);
         cache.any_suppressed = any_suppressed;
         cache.rig = rig.clone();
         self.hands.sync_skin(rig, &self.parts);
@@ -480,9 +513,10 @@ impl super::Live2DDeformState {
         let cache = &self.shared_skin_cache;
         let valid_pose = !rig.layers.is_empty() && pose.len() == rig.bones.len();
         let transforms = if valid_pose {
-            matrices(
+            matrices_with_roots(
                 pose,
                 &cache.bone_anchors,
+                &cache.bone_anchor_roots,
                 &cache.bone_arm_roots,
                 &self.last_anchor_frames,
             )
@@ -490,9 +524,10 @@ impl super::Live2DDeformState {
             Vec::new()
         };
         let authored_transforms = if cache.any_authored_physics && authored.len() == rig.bones.len() {
-            matrices(
+            matrices_with_roots(
                 authored,
                 &cache.bone_anchors,
+                &cache.bone_anchor_roots,
                 &cache.bone_arm_roots,
                 &self.last_anchor_frames,
             )
@@ -572,7 +607,21 @@ impl super::Live2DDeformState {
                         skin(weights, &authored_transforms, vertices);
                     }
                 } else if has_pose {
-                    if let (Some(attachment), Some(root)) = (
+                    if cache.rig_drives_body
+                        && part.role == super::PartRole::LowerBody
+                        && !torso::leg_bones_active(rig)
+                        && let Some(root) = cache.body_root_bone
+                        && let Some(&root_mat) = transforms.get(root)
+                    {
+                        let hip_y = rig.bones[root].head[1];
+                        torso::skin_lower_body_planted(
+                            root_mat,
+                            hip_y,
+                            cache.lower_body_foot_y,
+                            &part.base_positions,
+                            vertices,
+                        );
+                    } else if let (Some(attachment), Some(root)) = (
                         cache.part_shoulder_attachments[i], cache.part_arm_roots[i],
                     ) {
                         let pinned = shoulder::parent_matrix(pose, rig, root, self.last_anchor_frames.arms[root]);

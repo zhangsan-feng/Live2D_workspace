@@ -1,3 +1,4 @@
+pub(super) mod bone_canvas;
 mod brush;
 mod diagram;
 mod layers;

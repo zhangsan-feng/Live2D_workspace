@@ -369,8 +369,16 @@ impl Live2DDeformState {
             p.role == PartRole::MouthTongueOut && p.meta.visible && p.meta.opacity > 0.004
         });
 
+        let body_suppressed_params;
+        let eval_params = if self.shared_skin_cache.rig_drives_body {
+            body_suppressed_params = shared_skin::torso::suppress_body_angle_params(params);
+            &body_suppressed_params
+        } else {
+            params
+        };
+
         let kin = FrameKinematics::prepare(
-            params,
+            eval_params,
             &self.manifest,
             &self.anchors,
             time_secs,
@@ -384,7 +392,7 @@ impl Live2DDeformState {
             &self.shared_skin_cache.bone_arm_roots,
         );
         let suppressed_pair = if self.shared_skin_cache.any_suppressed {
-            let sp = shared_skin::suppress_physics3_sway_params(params);
+            let sp = shared_skin::suppress_physics3_sway_params(eval_params);
             let sk = FrameKinematics::prepare(
                 &sp,
                 &self.manifest,
@@ -418,7 +426,7 @@ impl Live2DDeformState {
             {
                 (sp, sk)
             } else {
-                (params, &kin)
+                (eval_params, &kin)
             };
             let suppress_arm_ffd = self.arm_pose.is_alt_part(idx)
                 || self.shared_skin_cache.part_suppresses_arm_ffd.get(idx).copied().unwrap_or(false);
@@ -439,6 +447,15 @@ impl Live2DDeformState {
             );
         }
 
+        if kin.contour.is_some() {
+            part_deform_head::skin::attach(&mut self.parts);
+        }
+        if kin.surface.is_some() {
+            part_deform_head::hair_root::attach_fringe(&mut self.parts, &self.fringe_indices, &kin);
+        }
+        if !self.fringe_indices.is_empty() {
+            part_deform_head::hair_root::attach_side_to_fringe(&mut self.parts, &self.fringe_indices);
+        }
         self.deform_hands();
         self.apply_grips(&kin);
         self.apply_glues(params);

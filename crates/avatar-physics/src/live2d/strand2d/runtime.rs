@@ -67,6 +67,8 @@ impl Strands {
             let mut kin =
                 FrameKinematics::prepare(params, rig, anchors, 0., self.turn_enabled, false, false);
             kin.body_shift.z = 0.;
+            kin.body_shift.active =
+                kin.body_shift.x.abs() > 1e-5 || kin.body_shift.y.abs() > 1e-5;
             kin
         });
         for active in &mut self.active {

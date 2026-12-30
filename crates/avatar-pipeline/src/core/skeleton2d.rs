@@ -89,6 +89,7 @@ impl AppController {
         scene.live2d.skeleton = next;
         scene.live2d.skeleton_revision = scene.live2d.skeleton_revision.wrapping_add(1);
         scene.live2d.skeleton_authored = pose.clone();
+        scene.live2d.skeleton_driven = pose.clone();
         scene.live2d.skeleton_pose = pose;
         drop(scene);
         drop(_gate);

@@ -25,18 +25,25 @@ pub fn evaluate_driven_pose(
     let mut scales = [[1.0f32; 2]; MAX_TREE_BONES];
     for (i, bone) in rig.bones.iter().enumerate() {
         let base = authored[i].angle - bone.parent.map_or(0.0, |p| authored[p].angle);
-        let (delta, tr, sc) = if let Some(d) = &bone.driver {
+        let mut delta = 0.0f32;
+        let mut tr = bone.translation;
+        let mut sc = bone.scale;
+        if let Some(d) = &bone.driver {
             let v = driver_value(bone, d, params);
             let dt = d.eval_translation(v);
             let ds = d.eval_scale(v);
-            (
-                d.eval(v) + finger_spread(rig, bone, params),
-                add(bone.translation, dt),
-                [bone.scale[0] * ds[0], bone.scale[1] * ds[1]],
-            )
-        } else {
-            (0.0, bone.translation, bone.scale)
-        };
+            delta += d.eval(v) + finger_spread(rig, bone, params);
+            tr = add(tr, dt);
+            sc = [sc[0] * ds[0], sc[1] * ds[1]];
+        }
+        for d in &bone.extra_drivers {
+            let v = driver_value(bone, d, params);
+            let dt = d.eval_translation(v);
+            let ds = d.eval_scale(v);
+            delta += d.eval(v);
+            tr = add(tr, dt);
+            sc = [sc[0] * ds[0], sc[1] * ds[1]];
+        }
         angles[i] = arm_constraints::constrain_driver(rig, i, base, delta);
         translations[i] = tr;
         scales[i] = sc;

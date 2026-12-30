@@ -107,7 +107,8 @@ impl SkeletonDriverRuntime {
             let base = authored[i].angle - bone.parent.map_or(0.0, |p| authored[p].angle);
             let mut tr = bone.translation;
             let mut sc = bone.scale;
-            let delta = if let Some(driver) = &bone.driver {
+            let mut delta = 0.0f32;
+            if let Some(driver) = &bone.driver {
                 let raw = driver_value(bone, driver, params);
                 let already_filtered = self.pose_filtered && crate::rebound::managed(&driver.param);
                 let val = if !already_filtered && driver.has_spring() && dt > 0.0 {
@@ -118,7 +119,9 @@ impl SkeletonDriverRuntime {
                         driver.spring_damping,
                         driver.spring_response,
                     );
-                    filtered_params.set(&driver.param, filtered.clamp(-1.0, 1.0));
+                    if !is_body_driver_param(&driver.param) {
+                        filtered_params.set(&driver.param, filtered.clamp(-1.0, 1.0));
+                    }
                     filtered
                 } else {
                     self.states[i].initialized = false;
@@ -136,10 +139,16 @@ impl SkeletonDriverRuntime {
                 } else {
                     fan
                 };
-                driver.eval(val) + fan
-            } else {
-                0.0
-            };
+                delta += driver.eval(val) + fan;
+            }
+            for driver in &bone.extra_drivers {
+                let val = driver_value(bone, driver, params);
+                let d_tr = driver.eval_translation(val);
+                let d_sc = driver.eval_scale(val);
+                tr = add(tr, d_tr);
+                sc = [sc[0] * d_sc[0], sc[1] * d_sc[1]];
+                delta += driver.eval(val);
+            }
             angles[i] = arm_constraints::constrain_driver(rig, i, base, delta);
             translations[i] = tr;
             scales[i] = sc;

@@ -147,7 +147,14 @@ pub fn finger_spread(rig: &SkeletonRig, bone: &TreeBone, params: &Live2DParams) 
 /// The driver input is shared by immediate FK and the spring-filtered runtime.
 pub fn driver_value(bone: &TreeBone, driver: &BoneParamDriver, params: &Live2DParams) -> f32 {
     let Some((side, index)) = finger_channel(&driver.param) else {
-        return params.get(&driver.param);
+        let raw = params.get(&driver.param);
+        return match driver.param.as_str() {
+            "ParamBodyAngleX" => raw / 15.0,
+            "ParamBodyAngleY" => raw / 10.0,
+            "ParamBodyAngleZ" => raw / 12.0,
+            "ParamAngleX" | "ParamAngleY" | "ParamAngleZ" => raw / 30.0,
+            _ => raw,
+        };
     };
     let curl = finger_curl(params, side, index);
     if bone.name.contains("双指") && index < 4 {

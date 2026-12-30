@@ -10,8 +10,8 @@ use nsh_core::prelude::*;
 use std::sync::Arc;
 mod shared_tree;
 pub(crate) use shared_tree::{
-    overlay as skeleton_viewport_overlay, EditMode as SkeletonEditMode,
-    LayerFilter as SkeletonLayerFilter,
+    bone_canvas::BoneDisplayFilter, overlay as skeleton_viewport_overlay,
+    EditMode as SkeletonEditMode, LayerFilter as SkeletonLayerFilter,
 };
 
 /// Local presentation and pending-command feedback, not a second skeleton state.
@@ -22,6 +22,7 @@ pub(crate) struct SkeletonUiSignals {
     pub selected: Signal<usize>,
     pub layer: Signal<usize>,
     pub layer_filter: Signal<SkeletonLayerFilter>,
+    pub bone_filter: Signal<BoneDisplayFilter>,
     pub collider: Signal<usize>,
     pub mode: Signal<SkeletonEditMode>,
     pub busy: Signal<bool>,
@@ -39,6 +40,7 @@ impl SkeletonUiSignals {
             selected: signal(0),
             layer: signal(0),
             layer_filter: signal(SkeletonLayerFilter::All),
+            bone_filter: signal(BoneDisplayFilter::All),
             collider: signal(0),
             mode: signal(SkeletonEditMode::Select),
             busy: signal(false),
@@ -384,40 +386,45 @@ fn chain_preview(
     bone: Signal<usize>,
     joint: Signal<usize>,
 ) -> View {
-    const SIZE: f32 = 144.0;
-    const PAD: f32 = 10.0;
+    use shared_tree::bone_canvas::{BoneVisualRole, DrawConfig, draw_bone};
+    const SIZE: f32 = 152.0;
+    const PAD: f32 = 14.0;
+    let total = SIZE + PAD * 2.0;
+    let cfg = DrawConfig {
+        compact: true,
+        with_halo: false,
+    };
+    let mut painter = Painter::new();
+    for (i, pair) in b.joints.windows(2).enumerate() {
+        if i == selected {
+            continue;
+        }
+        let a = [PAD + pair[0][0] * SIZE, PAD + pair[0][1] * SIZE];
+        let z = [PAD + pair[1][0] * SIZE, PAD + pair[1][1] * SIZE];
+        painter = draw_bone(painter, a, z, BoneVisualRole::Control, cfg);
+    }
+    if let Some(pair) = b.joints.windows(2).nth(selected) {
+        let a = [PAD + pair[0][0] * SIZE, PAD + pair[0][1] * SIZE];
+        let z = [PAD + pair[1][0] * SIZE, PAD + pair[1][1] * SIZE];
+        painter = draw_bone(painter, a, z, BoneVisualRole::Selected, cfg);
+    }
     let mut diagram = view()
         .relative()
-        .w(px(SIZE + PAD * 2.0))
-        .h(px(SIZE + PAD * 2.0))
+        .w(px(total))
+        .h(px(total))
         .bg(rgb(L2D_BG_CONTROL))
         .border(px(1.0))
         .border_color(rgb(L2D_BORDER_SOFT))
-        .rounded(px(4.0));
-    for (i, pair) in b.joints.windows(2).enumerate() {
-        let a = pair[0];
-        let z = pair[1];
-        let color = if selected == i { 0xffb14b } else { 0x768aa8 };
-        let steps = ((a[0] - z[0]).hypot(a[1] - z[1]) * SIZE / 4.0)
-            .ceil()
-            .max(1.0) as usize;
-        for step in 0..=steps {
-            let k = step as f32 / steps as f32;
-            let x = PAD + (a[0] + (z[0] - a[0]) * k) * SIZE;
-            let y = PAD + (a[1] + (z[1] - a[1]) * k) * SIZE;
-            diagram = diagram.child(
-                view()
-                    .absolute()
-                    .left(px(x - 2.0))
-                    .top(px(y - 2.0))
-                    .w(px(4.0))
-                    .h(px(4.0))
-                    .rounded(px(2.0))
-                    .bg(rgb(color))
-                    .pointer_events(PointerEvents::None),
-            );
-        }
-    }
+        .rounded(px(6.0))
+        .child(
+            canvas(painter)
+                .absolute()
+                .top(px(0.0))
+                .left(px(0.0))
+                .w(px(total))
+                .h(px(total))
+                .pointer_events(PointerEvents::None),
+        );
     for (i, p) in b.joints.iter().enumerate() {
         let last = b.bone_count() - 1;
         diagram = diagram.child(
@@ -429,10 +436,12 @@ fn chain_preview(
                 .h(px(16.0))
                 .rounded(px(8.0))
                 .bg(rgb(if i == selected_joint {
-                    0xffb14b
+                    0xea580c
                 } else {
-                    0x526681
+                    0x475569
                 }))
+                .border(px(1.0))
+                .border_color(rgb(0xffffff))
                 .items_center()
                 .justify_center()
                 .cursor_pointer()

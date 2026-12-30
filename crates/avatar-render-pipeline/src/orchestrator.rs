@@ -386,6 +386,11 @@ impl StageRenderer for AvatarRenderPipeline {
                 let bones = guard.live2d.bones.clone();
                 let skeleton = guard.live2d.skeleton.clone();
                 let skeleton_authored = guard.live2d.skeleton_authored.clone();
+                let skeleton_driven = if passive_preview {
+                    skeleton_authored.clone()
+                } else {
+                    guard.live2d.skeleton_driven.clone()
+                };
                 let skeleton_pose = if passive_preview {
                     skeleton_authored.clone()
                 } else {
@@ -472,7 +477,7 @@ impl StageRenderer for AvatarRenderPipeline {
                         deformer.apply_shared_skeleton_with_authored(
                             &skeleton,
                             &skeleton_pose,
-                            &skeleton_authored,
+                            &skeleton_driven,
                             &mut self.live2d_frame,
                         );
                         self.last_bones = bones;

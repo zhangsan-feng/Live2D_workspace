@@ -61,6 +61,7 @@ pub struct RuntimePart {
     pub vertex_blends: Vec<BakedVertexBlend>,
     pub opacity_blends: Vec<OpacityBlend>,
     pub deformer_chain: Vec<usize>,
+    pub(super) fringe_contact_y: Option<f32>,
     pub strand_bindings: Vec<crate::live2d::strand::StrandVertexBind>,
     pub clip_by_index: Option<usize>,
     pub(super) iris_margin: [f32; 2],
@@ -94,11 +95,14 @@ pub(super) fn deform_single_part(
     let role = part.role;
     let turn = &part.meta.turn;
     let depth = turn.depth;
+    let local_shape = turn.local_shape;
     let mut adjusted;
-    let kin = if kin.surface.is_some() && (turn.legacy || depth.is_some()) {
+    let kin = if (kin.surface.is_some() || kin.skull.is_some()) && (turn.legacy || depth.is_some()) {
         adjusted = kin.clone();
         if turn.legacy {
             adjusted.surface = None;
+            adjusted.skull = None;
+            adjusted.contour = None;
         } else {
             adjusted.depth = depth;
             if crate::live2d::roles::is_eye_role(role) {
@@ -229,18 +233,24 @@ pub(super) fn deform_single_part(
     let (arm_sin, arm_cos) = arm_angle.sin_cos();
     let (sh_sin, sh_cos) = sh_roll.sin_cos();
 
-    let (side_root, side_top_y, side_h) = if is_left {
-        (
-            if anchors.has_side_hair_l { anchors.side_hair_l_root } else { [root_x, root_y] },
-            if anchors.has_side_hair_l { anchors.side_hair_l_top_y } else { b.y },
-            if anchors.has_side_hair_l { anchors.side_hair_l_h } else { b.h.max(1.0) },
-        )
+    // Only `hair_side_L/R` and their direct sub-segments share the parent side-hair
+    // root & vertical extent; independent clusters (`hair_temple_*`, `hair_cheek_*`)
+    // use their own pivot and bounds so they never seesaw around a lower pivot.
+    let shares_side_parent = if is_left {
+        anchors.has_side_hair_l
+            && (part.meta.id == "hair_side_L" || part.meta.id.starts_with("hair_side_L_"))
     } else {
-        (
-            if anchors.has_side_hair_r { anchors.side_hair_r_root } else { [root_x, root_y] },
-            if anchors.has_side_hair_r { anchors.side_hair_r_top_y } else { b.y },
-            if anchors.has_side_hair_r { anchors.side_hair_r_h } else { b.h.max(1.0) },
-        )
+        anchors.has_side_hair_r
+            && (part.meta.id == "hair_side_R" || part.meta.id.starts_with("hair_side_R_"))
+    };
+    let (side_root, side_top_y, side_h) = if shares_side_parent {
+        if is_left {
+            (anchors.side_hair_l_root, anchors.side_hair_l_top_y, anchors.side_hair_l_h)
+        } else {
+            (anchors.side_hair_r_root, anchors.side_hair_r_top_y, anchors.side_hair_r_h)
+        }
+    } else {
+        ([root_x, root_y], b.y, b.h.max(1.0))
     };
 
     let hd_root = if !part.is_bow_head && anchors.has_headdress_base {
@@ -277,7 +287,21 @@ pub(super) fn deform_single_part(
             .is_some_and(|g| resolve_effective_grip_mode(g, false) == PartGripMode::Rigid)
         && grip_target_visible;
 
-    let h9_def_idx = if kin.turn_on {
+    // Apply authored angle deformers (such as jaw roundness, horns, hairpins) at
+    // `residual_gain` (default 1.0, matching upstream) unless explicitly overridden.
+    let angle_warp = part.deformer_chain.first()
+        .is_some_and(|&index| deformer_states[index].head_angles_only);
+    let residual_gain = if let Some(weight) = local_shape {
+        weight
+    } else if angle_warp
+        && (kin.surface.is_some() || kin.skull.is_some())
+        && crate::live2d::roles::moves_with_head(role)
+    {
+        manifest.face_turn.residual_gain
+    } else {
+        1.0
+    };
+    let h9_def_idx = if kin.turn_on && residual_gain > 0.0 {
         part.deformer_chain.first().copied()
     } else {
         None
@@ -606,8 +630,9 @@ pub(super) fn deform_single_part(
                 let jaw_dy = kin.jaw_delta_y(bx0, by0, anchors.face_base_bounds)
                     * kin.neck_attachment_weight(bx0, by0);
                 let np = kin.apply_neck_deform(x, y);
-                x = np[0] - jaw_dy * kin.sin_head_roll;
-                y = np[1] + jaw_dy * kin.cos_head_roll;
+                let [dx, dy] = kin.rotate_head_vector(0.0, jaw_dy);
+                x = np[0] + dx;
+                y = np[1] + dy;
             }
             other => {
                 let (pt, loc, loc_set) =
@@ -623,10 +648,9 @@ pub(super) fn deform_single_part(
             let lx = if h9_local_set { bx0 + h9_local[0] - h9_start[0] } else { bx0 };
             let ly = if h9_local_set { by0 + h9_local[1] - h9_start[1] } else { by0 };
             let mapped = map_deformer_point(deformer_states, def_idx, lx, ly);
-            let h9dx = mapped[0] - lx;
-            let h9dy = mapped[1] - ly;
-            x += kin.cos_head_roll * h9dx - kin.sin_head_roll * h9dy;
-            y += kin.sin_head_roll * h9dx + kin.cos_head_roll * h9dy;
+            let [dx, dy] = kin.rotate_head_vector(mapped[0] - lx, mapped[1] - ly);
+            x += dx * residual_gain;
+            y += dy * residual_gain;
         }
 
         // Apply whole-body camera shift / lean field.

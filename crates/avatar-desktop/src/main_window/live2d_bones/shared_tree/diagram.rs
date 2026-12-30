@@ -1,10 +1,114 @@
-//! Lightweight skeleton canvas. Drag gestures are local until release.
-use super::super::super::widgets::*;
+//! Vector skeleton preview canvas with functional filters and `parent A -> child B` summary.
+use super::super::super::{live2d_inspector::l2d_pill_button, widgets::*};
+use super::bone_canvas::{
+    BoneDisplayFilter, DrawConfig, bone_visible, paint_drag_cursor, paint_skeleton,
+    relationship_summary,
+};
 use super::ui::{EditMode, Target};
 use avatar_core::live2d::skeleton2d::Point;
 use avatar_core::live2d::skeleton2d::*;
 use avatar_pipeline::{SkeletonEdit, SkeletonEditorSnapshot};
 use nsh_core::prelude::*;
+
+#[derive(Clone, Copy)]
+struct DiagramFrame {
+    size: Point,
+    origin: Point,
+    view_min: Point,
+    scale: f32,
+    canvas: Point,
+}
+
+impl DiagramFrame {
+    fn fit(snap: &SkeletonEditorSnapshot, selected: usize, filter: BoneDisplayFilter) -> Self {
+        const MAX_W: f32 = 240.0;
+        const MAX_H: f32 = 304.0;
+        const PAD_PX: f32 = 16.0;
+        let canvas = snap.canvas;
+
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        let mut include = |p: Point| {
+            if p[0].is_finite() && p[1].is_finite() {
+                min_x = min_x.min(p[0]);
+                min_y = min_y.min(p[1]);
+                max_x = max_x.max(p[0]);
+                max_y = max_y.max(p[1]);
+            }
+        };
+
+        for (i, b) in snap.rig.bones.iter().enumerate() {
+            if !bone_visible(&snap.rig, i, selected, filter) {
+                continue;
+            }
+            include(b.head);
+            include(b.tail);
+            if let Some(pb) = snap.pose.get(i) {
+                include(pb.head);
+                include(pb.tail);
+            }
+        }
+        if filter != BoneDisplayFilter::Control {
+            for c in &snap.rig.colliders {
+                include([c.center[0] - c.radius, c.center[1] - c.radius]);
+                include([c.center[0] + c.radius, c.center[1] + c.radius]);
+            }
+        }
+        for ik in &snap.rig.ik {
+            include(ik.target);
+        }
+
+        let (view_min, view_span) = if min_x.is_finite() && max_x.is_finite() {
+            let span_x = (max_x - min_x).max(canvas[0] * 0.28);
+            let span_y = (max_y - min_y).max(canvas[1] * 0.28);
+            let margin = span_x.max(span_y) * 0.08;
+            let cx = (min_x + max_x) * 0.5;
+            let cy = (min_y + max_y) * 0.5;
+            let half_w = (span_x * 0.5 + margin).min(canvas[0] * 0.5);
+            let half_h = (span_y * 0.5 + margin).min(canvas[1] * 0.5);
+            let vx0 = (cx - half_w).clamp(0.0, (canvas[0] - half_w * 2.0).max(0.0));
+            let vy0 = (cy - half_h).clamp(0.0, (canvas[1] - half_h * 2.0).max(0.0));
+            ([vx0, vy0], [half_w * 2.0, half_h * 2.0])
+        } else {
+            ([0.0, 0.0], canvas)
+        };
+
+        let inner_w = (MAX_W - PAD_PX * 2.0).max(1.0);
+        let inner_h = (MAX_H - PAD_PX * 2.0).max(1.0);
+        let scale = (inner_w / view_span[0].max(1.0)).min(inner_h / view_span[1].max(1.0));
+        let drawn_w = view_span[0] * scale;
+        let drawn_h = view_span[1] * scale;
+        let box_w = (drawn_w + PAD_PX * 2.0).clamp(180.0, MAX_W);
+        let box_h = (drawn_h + PAD_PX * 2.0).clamp(192.0, MAX_H);
+        let origin = [(box_w - drawn_w) * 0.5, (box_h - drawn_h) * 0.5];
+
+        Self {
+            size: [box_w, box_h],
+            origin,
+            view_min,
+            scale,
+            canvas,
+        }
+    }
+
+    fn screen(self, p: Point) -> Point {
+        [
+            self.origin[0] + (p[0] - self.view_min[0]) * self.scale,
+            self.origin[1] + (p[1] - self.view_min[1]) * self.scale,
+        ]
+    }
+
+    fn model(self, s: Point) -> Point {
+        let mx = (s[0] - self.origin[0]) / self.scale + self.view_min[0];
+        let my = (s[1] - self.origin[1]) / self.scale + self.view_min[1];
+        [
+            mx.clamp(0.0, self.canvas[0].max(0.0)),
+            my.clamp(0.0, self.canvas[1].max(0.0)),
+        ]
+    }
+}
 
 pub(super) fn editor(
     t: &Target,
@@ -13,9 +117,10 @@ pub(super) fn editor(
     selected: Signal<usize>,
     collider: Signal<usize>,
     mode: Signal<EditMode>,
+    bone_filter: Signal<BoneDisplayFilter>,
 ) -> View {
-    let scale = 190.0 / snap.canvas[0].max(snap.canvas[1]);
-    let size = mul(snap.canvas, scale);
+    let filter_now = bone_filter.get();
+    let frame = DiagramFrame::fit(snap, id, filter_now);
     let dragging = signal(false);
     let cursor = signal(None::<Point>);
     let press = t.clone();
@@ -23,31 +128,65 @@ pub(super) fn editor(
     let rig = snap.rig.clone();
     let selected_collider = collider.get().min(rig.colliders.len().saturating_sub(1));
     let mode_now = mode.get();
-    let map = move |x: f32, y: f32| [x.clamp(0.0, size[0]) / scale, y.clamp(0.0, size[1]) / scale];
+
+    let drag_anchor = rig.bones.get(id).and_then(|b| match mode_now {
+        EditMode::Head => Some(frame.screen(b.tail)),
+        EditMode::Tail => Some(frame.screen(b.head)),
+        _ => None,
+    });
+
     let commit = move |p: Point| {
-        commit_point(&finish, &rig, id, selected_collider, mode_now, selected, p);
+        commit_point(
+            &finish,
+            &rig,
+            id,
+            selected_collider,
+            mode_now,
+            filter_now,
+            selected,
+            p,
+        );
     };
     let release = commit.clone();
-    let mut panel = view()
+
+    let guide_bounds = Some((frame.screen([0.0, 0.0]), frame.screen(snap.canvas)));
+    let skeleton_painter = paint_skeleton(
+        snap,
+        id,
+        selected_collider,
+        filter_now,
+        |p| frame.screen(p),
+        frame.scale,
+        DrawConfig {
+            compact: true,
+            with_halo: false,
+        },
+        guide_bounds,
+    );
+
+    let (summary_top, summary_link) = relationship_summary(snap, id);
+
+    let panel = view()
         .relative()
-        .w(px(size[0]))
-        .h(px(size[1]))
+        .w(px(frame.size[0]))
+        .h(px(frame.size[1]))
         .bg(rgb(L2D_BG_CONTROL))
-        .rounded(px(4.0))
+        .rounded(px(6.0))
         .border(px(1.0))
         .border_color(rgb(L2D_BORDER_SOFT))
+        .overflow_hidden()
         .cursor_pointer()
         .on_press_down(move |e: &PressEvent| {
             if press.ready() {
                 dragging.set(true);
-                cursor.set(Some(map(e.position.x.0, e.position.y.0)));
+                cursor.set(Some(frame.model([e.position.x.0, e.position.y.0])));
             }
         })
         .on_mouse_move(move |e: &MouseEvent| {
             if !dragging.get() {
                 return;
             }
-            let p = map(e.position.x.0, e.position.y.0);
+            let p = frame.model([e.position.x.0, e.position.y.0]);
             if e.pressed_button == Some(MouseButton::Left) {
                 cursor.set(Some(p));
             } else if e.pressed_button.is_none() {
@@ -60,85 +199,111 @@ pub(super) fn editor(
             if dragging.get() {
                 dragging.set(false);
                 cursor.set(None);
-                release(map(e.position.x.0, e.position.y.0));
+                release(frame.model([e.position.x.0, e.position.y.0]));
             }
-        });
-    for (i, b) in snap.rig.bones.iter().enumerate() {
-        let color = if i == id { 0xffb14b } else { 0x778399 };
-        panel = segment(panel, b.head, b.tail, scale, color);
-    }
-    for (i, b) in snap.pose.iter().enumerate() {
-        panel = segment(
-            panel,
-            b.head,
-            b.tail,
-            scale,
-            if i == id { 0x65df96 } else { 0x32966b },
-        );
-    }
-    for (i, c) in snap.rig.colliders.iter().enumerate() {
-        let p = mul(c.center, scale);
-        let r = c.radius * scale;
-        panel = panel.child(
-            view()
+        })
+        .child(
+            canvas(skeleton_painter)
                 .absolute()
-                .left(px(p[0] - r))
-                .top(px(p[1] - r))
-                .w(px(r * 2.))
-                .h(px(r * 2.))
-                .rounded(px(r))
-                .border(px(1.))
-                .border_color(rgb(if i == selected_collider {
-                    0xffb14b
-                } else {
-                    0x579de0
-                }))
+                .top(px(0.0))
+                .left(px(0.0))
+                .w(px(frame.size[0]))
+                .h(px(frame.size[1]))
                 .pointer_events(PointerEvents::None),
-        );
-    }
-    for ik in &snap.rig.ik {
-        let p = mul(ik.target, scale);
-        panel = panel.child(
-            view()
-                .absolute()
-                .left(px(p[0] - 5.))
-                .top(px(p[1] - 5.))
-                .w(px(10.))
-                .h(px(10.))
-                .border(px(2.))
-                .border_color(rgb(0x65df96))
-                .rounded(px(5.))
-                .pointer_events(PointerEvents::None),
-        );
-    }
-    panel = panel.child(dynamic(move || {
-        cursor
-            .get()
-            .map(|p| {
-                let p = mul(p, scale);
-                view()
-                    .absolute()
-                    .left(px(p[0] - 4.))
-                    .top(px(p[1] - 4.))
-                    .w(px(8.))
-                    .h(px(8.))
-                    .rounded(px(4.))
-                    .bg(rgb(0xffffff))
-                    .pointer_events(PointerEvents::None)
-                    .into_element()
+        )
+        .child(
+            canvas(move || match cursor.get() {
+                Some(p) => paint_drag_cursor(frame.screen(p), drag_anchor, true),
+                None => Painter::new(),
             })
-            .into_iter()
-            .collect::<Vec<_>>()
-    }));
-    view().w_full().items_center().child(panel)
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .w(px(frame.size[0]))
+            .h(px(frame.size[1]))
+            .pointer_events(PointerEvents::None),
+        );
+
+    let filter_bar = view().flex().flex_row().flex_wrap().gap(px(3.0)).children(
+        [
+            ("全部", BoneDisplayFilter::All),
+            ("控制骨", BoneDisplayFilter::Control),
+            ("物理骨", BoneDisplayFilter::Physics),
+            ("当前分支", BoneDisplayFilter::Branch),
+        ]
+        .into_iter()
+        .map(|(label, f)| {
+            l2d_pill_button(
+                move || label.into(),
+                move || bone_filter.get() == f,
+                move || bone_filter.set(f),
+            )
+            .into_element()
+        }),
+    );
+
+    view()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(4.0))
+        .child(filter_bar)
+        .child(
+            view()
+                .w_full()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(1.0))
+                .child(text(summary_top).text_xs())
+                .child(
+                    text(summary_link)
+                        .text_xs()
+                        .text_color(rgb(L2D_TEXT_SECONDARY)),
+                ),
+        )
+        .child(panel)
+        .child(legend())
 }
 
+fn legend() -> View {
+    let swatch = |color: u32, label: &'static str| {
+        view()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(3.0))
+            .child(
+                view()
+                    .w(px(7.0))
+                    .h(px(7.0))
+                    .rounded(px(2.0))
+                    .bg(rgb(color)),
+            )
+            .child(text(label).text_xs().text_color(rgb(L2D_TEXT_SECONDARY)))
+    };
+    view()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        .justify_center()
+        .gap(px(8.0))
+        .child(swatch(0x10b981, "主动驱动"))
+        .child(swatch(0x0ea5e9, "普通骨"))
+        .child(swatch(0x7c3aed, "物理骨"))
+        .child(swatch(0xea580c, "选中"))
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn commit_point(
     t: &Target,
     rig: &SkeletonRig,
     id: usize,
     collider: usize,
     mode: EditMode,
+    filter: BoneDisplayFilter,
     selected: Signal<usize>,
     p: Point,
 ) {
@@ -147,10 +312,22 @@ pub(super) fn commit_point(
     };
     match mode {
         EditMode::Select => {
-            if let Some((i, _)) = rig.bones.iter().enumerate().min_by(|(_, a), (_, b)| {
-                length(sub(p, closest_on_segment(p, a.head, a.tail)))
-                    .total_cmp(&length(sub(p, closest_on_segment(p, b.head, b.tail))))
-            }) {
+            let pick = rig
+                .bones
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| bone_visible(rig, *i, id, filter))
+                .min_by(|(_, a), (_, b)| {
+                    length(sub(p, closest_on_segment(p, a.head, a.tail)))
+                        .total_cmp(&length(sub(p, closest_on_segment(p, b.head, b.tail))))
+                })
+                .or_else(|| {
+                    rig.bones.iter().enumerate().min_by(|(_, a), (_, b)| {
+                        length(sub(p, closest_on_segment(p, a.head, a.tail)))
+                            .total_cmp(&length(sub(p, closest_on_segment(p, b.head, b.tail))))
+                    })
+                });
+            if let Some((i, _)) = pick {
                 selected.set(i);
             }
         }
@@ -186,27 +363,4 @@ pub(super) fn commit_point(
         }
         EditMode::Paint => {}
     }
-}
-
-pub(super) fn segment(mut v: View, a: Point, b: Point, scale: f32, color: u32) -> View {
-    let a = mul(a, scale);
-    let b = mul(b, scale);
-    // A bounded number of small markers avoids hundreds of layout nodes per long bone.
-    let count = (length(sub(a, b)) / 5.).ceil().clamp(1., 12.) as usize;
-    for i in 0..=count {
-        let p = add(a, mul(sub(b, a), i as f32 / count as f32));
-        let r = if i == 0 || i == count { 3.5 } else { 1.5 };
-        v = v.child(
-            view()
-                .absolute()
-                .left(px(p[0] - r))
-                .top(px(p[1] - r))
-                .w(px(r * 2.))
-                .h(px(r * 2.))
-                .rounded(px(r))
-                .bg(rgb(color))
-                .pointer_events(PointerEvents::None),
-        );
-    }
-    v
 }

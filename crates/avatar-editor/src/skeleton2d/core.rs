@@ -8,6 +8,13 @@ pub enum SkeletonEdit {
         head: Point,
         tail: Point,
     },
+    CreateLayerBone {
+        parent: Option<usize>,
+        layer: String,
+        name: String,
+        bounds: [f32; 4],
+        dynamic: bool,
+    },
     RemoveLeaf(usize),
     Reparent {
         bone: usize,
@@ -91,7 +98,8 @@ pub enum SkeletonEdit {
 impl SkeletonEdit {
     pub fn layer(&self) -> Option<&str> {
         match self {
-            Self::Bind { layer, .. }
+            Self::CreateLayerBone { layer, .. }
+            | Self::Bind { layer, .. }
             | Self::Unbind { layer }
             | Self::AutoWeight { layer, .. }
             | Self::Paint { layer, .. } => Some(layer),
@@ -102,7 +110,8 @@ impl SkeletonEdit {
     /// Returns all layer IDs referenced by this command for pipeline validation.
     pub fn referenced_layers(&self) -> Vec<&str> {
         match self {
-            Self::Bind { layer, .. }
+            Self::CreateLayerBone { layer, .. }
+            | Self::Bind { layer, .. }
             | Self::Unbind { layer }
             | Self::AutoWeight { layer, .. }
             | Self::Paint { layer, .. } => vec![layer.as_str()],
@@ -129,6 +138,45 @@ pub fn edit_skeleton(rig: &mut SkeletonRig, edit: SkeletonEdit) -> Result<(), St
             }
             rig.bones
                 .push(TreeBone::new(format!("Bone {}", i + 1), parent, head, tail));
+        }
+        CreateLayerBone {
+            parent,
+            layer,
+            name,
+            bounds,
+            dynamic,
+        } => {
+            let i = rig.bones.len();
+            if i >= MAX_TREE_BONES {
+                return Err("Skeleton bone limit reached".into());
+            }
+            if let Some(p) = parent
+                && p >= rig.bones.len()
+            {
+                return Err("Unknown parent bone".into());
+            }
+            let [x, y, w, h] = bounds;
+            if ![x, y, w, h].iter().all(|v| v.is_finite()) || w <= 0.0 || h <= 0.0 {
+                return Err("Invalid layer bounds".into());
+            }
+            let head = [x + w * 0.5, y + h * 0.12];
+            let tail = [x + w * 0.5, (y + h * 0.90).max(head[1] + 12.0)];
+            let label = if name.trim().is_empty() {
+                format!("Bone {}", i + 1)
+            } else {
+                name.trim().chars().take(48).collect()
+            };
+            let mut bone = TreeBone::new(label, parent, head, tail);
+            bone.dynamic = dynamic;
+            if dynamic {
+                bone.spring = BoneSpringParams::cloth(0.45, 5.0);
+                bone.min_angle = -0.45;
+                bone.max_angle = 0.45;
+            }
+            bone.radius = (w.min(h) * 0.12).clamp(4.0, 32.0);
+            rig.bones.push(bone);
+            let skin = auto_skin_for_bones(rig, bounds, &[i]);
+            rig.layers.insert(layer, skin);
         }
         RemoveLeaf(id) => {
             if id >= rig.bones.len() || rig.bones.iter().any(|b| b.parent == Some(id)) {

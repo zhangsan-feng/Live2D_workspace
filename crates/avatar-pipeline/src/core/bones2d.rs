@@ -89,6 +89,7 @@ pub(super) fn load(
     }
     bindings.retain(|id, b| b.valid() && parts.iter().any(|p| p.id == *id));
     avatar_core::live2d::skeleton2d::bind_hand_fingers(&mut skeleton, parts);
+    avatar_core::live2d::skeleton2d::bind_torso_drivers(&mut skeleton);
     (bindings, skeleton)
 }
 

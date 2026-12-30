@@ -99,6 +99,9 @@ pub struct TreeBone {
     /// Optional Live2D parameter driving this bone's local rotation/translation/scale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub driver: Option<BoneParamDriver>,
+    /// Optional additional Live2D parameter drivers layered atop `driver` (e.g. multi-axis torso).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_drivers: Vec<BoneParamDriver>,
     /// Authored local 2D translation delta relative to bind head, in canvas pixels.
     #[serde(default, skip_serializing_if = "is_zero_point")]
     pub translation: Point,
@@ -122,12 +125,19 @@ impl TreeBone {
             anchor: BoneAnchor::None,
             spring: BoneSpringParams::default(),
             driver: None,
+            extra_drivers: Vec::new(),
             translation: [0.0, 0.0],
             scale: [1.0, 1.0],
         }
     }
     pub fn clamp(&self, a: f32) -> f32 {
         a.clamp(self.min_angle, self.max_angle)
+    }
+    pub fn iter_drivers(&self) -> impl Iterator<Item = &BoneParamDriver> {
+        self.driver.iter().chain(self.extra_drivers.iter())
+    }
+    pub fn has_any_driver(&self) -> bool {
+        self.driver.is_some() || !self.extra_drivers.is_empty()
     }
     fn valid(&self, index: usize, count: usize) -> bool {
         !self.name.is_empty()
@@ -142,6 +152,8 @@ impl TreeBone {
             && (0.0..=10000.0).contains(&self.radius)
             && self.spring.valid()
             && self.driver.as_ref().is_none_or(BoneParamDriver::valid)
+            && self.extra_drivers.len() <= 4
+            && self.extra_drivers.iter().all(BoneParamDriver::valid)
             && valid_point(self.translation)
             && self.scale.iter().all(|s| s.is_finite() && (0.2..=3.0).contains(s))
     }
@@ -265,7 +277,7 @@ impl SkeletonRig {
             let Some(b) = self.bones.get(bone) else {
                 return false;
             };
-            if b.driver.as_ref().is_some_and(|d| d.param == param_id) {
+            if b.iter_drivers().any(|d| d.param == param_id) {
                 return true;
             }
             let Some(parent) = b.parent else {
@@ -278,7 +290,7 @@ impl SkeletonRig {
 
     /// Returns whether any bone in this skeleton is driven by a Live2D parameter.
     pub fn has_param_drivers(&self) -> bool {
-        self.bones.iter().any(|b| b.driver.is_some())
+        self.bones.iter().any(TreeBone::has_any_driver)
     }
 
     pub fn valid(&self) -> bool {

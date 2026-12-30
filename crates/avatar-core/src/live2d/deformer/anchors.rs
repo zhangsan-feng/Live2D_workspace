@@ -59,6 +59,9 @@ pub struct UnifiedAnchors {
     pub has_independent_pupils_l: bool,
     pub has_independent_pupils_r: bool,
     pub face_base_bounds: Option<PartBounds>,
+    pub face_base_z: Option<f32>,
+    pub eye_center_y: f32,
+    pub scalp_depth: f32,
 }
 
 pub fn classify_bust_mode(role: PartRole, meta: &PartMeta, bust: Option<RigBustConfig>) -> BustMode {
@@ -133,6 +136,17 @@ pub struct BuiltPartMesh {
     pub indices: Vec<u16>,
     pub wire_indices: Vec<u16>,
     pub grid: PartGridMeta,
+}
+
+/// Refine the contact region on projected fringe layers. Preserve authored
+/// custom topologies and the legacy mesh used by older rigs.
+pub fn build_fringe_mesh(meta: &PartMeta) -> BuiltPartMesh {
+    let mut refined = meta.clone();
+    if meta.mesh.is_none() && meta.grip.is_none() {
+        refined.mesh_cols = meta.mesh_cols.max(2).saturating_mul(2).min(64).max(meta.mesh_cols);
+        refined.mesh_rows = meta.mesh_rows.max(2).saturating_mul(2).min(64).max(meta.mesh_rows);
+    }
+    build_part_mesh(&refined, PartRole::HairBangs, BustMode::None, None, false)
 }
 
 /// Builds either the custom triangle mesh or a rectangular grid (with bust/grip refinement).
@@ -319,6 +333,7 @@ pub fn compute_unified_anchors(manifest: &RigManifest) -> UnifiedAnchors {
     let mut skirt_min_y = f32::INFINITY;
     let mut skirt_max_y = f32::NEG_INFINITY;
     let mut has_pleated = false;
+    let mut face_base = None;
     let mut has_ind_pupil_l = false;
     let mut has_ind_pupil_r = false;
     let mut arm_l: Option<&PartMeta> = by_id.get("arm_L").copied();
@@ -332,6 +347,9 @@ pub fn compute_unified_anchors(manifest: &RigManifest) -> UnifiedAnchors {
             p.side.as_deref(),
             p.role_as.as_deref(),
         );
+        if res.role == PartRole::FaceBase && face_base.is_none() {
+            face_base = Some(p);
+        }
         if res.role == PartRole::EyePupil {
             if res.side > 0 {
                 has_ind_pupil_l = true;
@@ -462,6 +480,11 @@ pub fn compute_unified_anchors(manifest: &RigManifest) -> UnifiedAnchors {
             }),
         has_independent_pupils_l: has_ind_pupil_l,
         has_independent_pupils_r: has_ind_pupil_r,
-        face_base_bounds: by_id.get("face_base").map(|p| p.bounds),
+        face_base_bounds: face_base.map(|p| p.bounds),
+        face_base_z: face_base.map(|p| p.z_index),
+        eye_center_y: (manifest.eye_l_center[1] + manifest.eye_r_center[1]) * 0.5,
+        scalp_depth: face_base.and_then(|part| {
+            part.turn.depth.or_else(|| manifest.face_turn.depths.get(&part.id).copied())
+        }).unwrap_or(0.),
     }
 }

@@ -1,5 +1,8 @@
 //! Head, face, eye, mouth, hair, and prop vertex deformation helpers split out of `part_deform.rs`.
 
+pub(super) mod hair_root;
+pub(super) mod skin;
+
 use super::{
     anchors::UnifiedAnchors,
     eye_gaze::EyeGlobeTransform,
@@ -78,6 +81,9 @@ pub(crate) fn deform_head_or_prop_vertex(
     let mut h9_local = [bx0, by0];
     let mut h9_local_set = false;
 
+    if let Some(point) = hair_root::project(ctx, role, vertex_idx, [bx0, by0]) {
+        return point;
+    }
     if let Some((motion, root, angle)) = ctx.strand {
         let [dx, dy] = ctx
             .part
@@ -120,7 +126,7 @@ pub(crate) fn deform_head_or_prop_vertex(
     if let Some(lids) = ctx.lids {
         if let Some(local) = lids.map(role, x, y, u) {
             return (
-                kin.apply_eye_transform(local[0], local[1], ctx.is_left),
+                kin.apply_eye_transform_role(local[0], local[1], ctx.is_left, role),
                 local,
                 true,
             );
@@ -154,7 +160,16 @@ pub(crate) fn deform_head_or_prop_vertex(
         }
         PartRole::BackHairWarp => {
             let d = eval_cubic_warp_delta(u, v, &kin.back_hair_warp_dx, &kin.back_hair_warp_dy);
-            h9_local = [x + d[0], y + d[1]];
+            let mut lx = x + d[0];
+            let mut ly = y + d[1];
+            if let Some(skull) = &kin.skull {
+                let free = 1.0
+                    - (1.0 - skull.strand_weight(bx0, by0))
+                        * (4.0 * (ctx.hair_back1.abs() + ctx.hair_back2.abs())).min(1.0);
+                lx = bx0 + (lx - bx0) * free;
+                ly = by0 + (ly - by0) * free;
+            }
+            h9_local = [lx, ly];
             h9_local_set = true;
             [x, y] = kin.apply_head_transform(h9_local[0], h9_local[1], role);
             [x, y] = kin.relax_hair(x, y, by0);
@@ -171,18 +186,52 @@ pub(crate) fn deform_head_or_prop_vertex(
             let s1 = ctx.hair_back1 * 18.0 * ps;
             let s2 = ctx.hair_back2 * 36.0 * ps;
             let spread = (bx0 - kin.head_base_x) / 220.0 * kin.breath * 5.0 * tw;
-            h9_local = [x + s1 * mw + s2 * tw + spread, y - s2.abs() * 0.15 * tw];
+            let mut lx = x + s1 * mw + s2 * tw + spread;
+            let mut ly = y - s2.abs() * 0.15 * tw;
+            if let Some(skull) = &kin.skull {
+                let free = 1.0
+                    - (1.0 - skull.strand_weight(bx0, by0))
+                        * (4.0 * (ctx.hair_back1.abs() + ctx.hair_back2.abs())).min(1.0);
+                lx = bx0 + (lx - bx0) * free;
+                ly = by0 + (ly - by0) * free;
+            }
+            h9_local = [lx, ly];
             h9_local_set = true;
             [x, y] = kin.apply_head_transform(h9_local[0], h9_local[1], role);
             [x, y] = kin.relax_hair(x, y, by0);
         }
         PartRole::CatEar | PartRole::HeadFin => {
-            let flex = clamp01(((ctx.root_y - by0) / b.h.max(24.0) - 0.08) / 0.92);
+            let s = if ctx.is_left { 1.0 } else { -1.0 };
+            let flex = if let Some(skull) = &kin.skull
+                && role == PartRole::CatEar
+            {
+                clamp01((ctx.root_y - by0) / skull.size)
+            } else {
+                clamp01(((ctx.root_y - by0) / b.h.max(24.0) - 0.08) / 0.92)
+            };
             y = ctx.root_y + (y - ctx.root_y) * (1.0 + ctx.cat_bounce * 0.055 * flex);
+            if kin.skull.is_some() && role == PartRole::CatEar {
+                let near = -kin.turn_x * s * flex;
+                x += (x - ctx.root_x) * near * 0.14;
+                y += (y - ctx.root_y) * near * 0.085;
+            }
             let r = rotate_2d(x, y, ctx.root_x, ctx.root_y, ctx.cat_ear_perk * flex);
             h9_local = r;
             h9_local_set = true;
-            [x, y] = kin.apply_head_transform(r[0], r[1], role);
+            [x, y] = if role == PartRole::CatEar {
+                kin.apply_head_transform_anchored(
+                    r[0],
+                    r[1],
+                    role,
+                    [
+                        ctx.root_x,
+                        ctx.root_y,
+                        crate::live2d::head_turn::skull::tables::CAT_EAR_SEAT,
+                    ],
+                )
+            } else {
+                kin.apply_head_transform(r[0], r[1], role)
+            };
         }
         PartRole::MaidHeaddress => {
             let ef = ((u - 0.5).abs() * 2.0).powf(1.4);
@@ -203,7 +252,16 @@ pub(crate) fn deform_head_or_prop_vertex(
             h9_local_set = true;
             [x, y] = kin.apply_head_transform(r[0], r[1], role);
         }
-        PartRole::Ear | PartRole::Glasses | PartRole::FallbackHead => {
+        PartRole::Ear => {
+            if kin.skull.is_some() {
+                let s = if ctx.is_left { 1.0 } else { -1.0 };
+                x = ctx.root_x + (x - ctx.root_x) * (1.0 + kin.turn_x * s * 0.2).max(0.62);
+            }
+            h9_local = [x, y];
+            h9_local_set = true;
+            [x, y] = kin.apply_head_transform(x, y, role);
+        }
+        PartRole::Glasses | PartRole::FallbackHead => {
             h9_local = [x, y];
             h9_local_set = true;
             [x, y] = kin.apply_head_transform(x, y, role);
@@ -222,7 +280,12 @@ pub(crate) fn deform_head_or_prop_vertex(
             [x, y] = kin.apply_head_transform(x, y + drop, role);
         }
         PartRole::Blush => {
-            h9_local = [x + (u - 0.5) * kin.cheek_puff * 4.5, y - kin.sneer * 2.4];
+            let drop = if kin.contour.is_some() {
+                kin.jaw_delta_y(bx0, by0, anchors.face_base_bounds)
+            } else {
+                0.
+            };
+            h9_local = [x + (u - 0.5) * kin.cheek_puff * 4.5, y - kin.sneer * 2.4 + drop];
             h9_local_set = true;
             [x, y] = kin.apply_head_transform(h9_local[0], h9_local[1], role);
         }
@@ -246,12 +309,12 @@ pub(crate) fn deform_head_or_prop_vertex(
             }
             h9_local = [x, y];
             h9_local_set = true;
-            [x, y] = kin.apply_eye_transform(x, y, ctx.is_left);
+            [x, y] = kin.apply_eye_transform_role(x, y, ctx.is_left, role);
         }
         PartRole::EyeIris | PartRole::EyePupil | PartRole::EyeHighlightMain | PartRole::EyeHighlightSub => {
             h9_local = ctx.eye_globe.apply(x, y);
             h9_local_set = true;
-            [x, y] = kin.apply_eye_transform(h9_local[0], h9_local[1], ctx.is_left);
+            [x, y] = kin.apply_eye_transform_role(h9_local[0], h9_local[1], ctx.is_left, role);
         }
         PartRole::EyeStarry => {
             let sx = ctx.box_cx + (x - ctx.box_cx) * ctx.star_twinkle;
@@ -259,7 +322,7 @@ pub(crate) fn deform_head_or_prop_vertex(
             let r = rotate_2d_cos_sin(sx, sy, ctx.box_cx, ctx.box_cy, ctx.p_cos, ctx.p_sin);
             h9_local = ctx.eye_globe.apply(r[0], r[1]);
             h9_local_set = true;
-            [x, y] = kin.apply_eye_transform(h9_local[0], h9_local[1], ctx.is_left);
+            [x, y] = kin.apply_eye_transform_role(h9_local[0], h9_local[1], ctx.is_left, role);
         }
         PartRole::EyeLashesUpper => {
             let smile = if ctx.is_left { kin.smile_l } else { kin.smile_r };
@@ -275,14 +338,14 @@ pub(crate) fn deform_head_or_prop_vertex(
             x += ctx.lash_wiggle * 1.1 * ww * if ctx.is_left { 1.0 } else { -1.0 };
             h9_local = [x, y];
             h9_local_set = true;
-            [x, y] = kin.apply_eye_transform(x, y, ctx.is_left);
+            [x, y] = kin.apply_eye_transform_role(x, y, ctx.is_left, role);
         }
         PartRole::EyeLashesLower => {
             let smile = if ctx.is_left { kin.smile_l } else { kin.smile_r };
             y -= smile * 4.2 * eval_bezier_path_1d(u, 0.1, 1.0, 1.0, 0.1);
             h9_local = [x, y];
             h9_local_set = true;
-            [x, y] = kin.apply_eye_transform(x, y, ctx.is_left);
+            [x, y] = kin.apply_eye_transform_role(x, y, ctx.is_left, role);
         }
         PartRole::EyeCrease => {
             let smile = if ctx.is_left { kin.smile_l } else { kin.smile_r };
@@ -293,7 +356,7 @@ pub(crate) fn deform_head_or_prop_vertex(
                 - smile * 1.8 * c;
             h9_local = [x, y];
             h9_local_set = true;
-            [x, y] = kin.apply_eye_transform(x, y, ctx.is_left);
+            [x, y] = kin.apply_eye_transform_role(x, y, ctx.is_left, role);
         }
         PartRole::EyeClosed => {
             let smile = if ctx.is_left { kin.smile_l } else { kin.smile_r };
@@ -305,14 +368,14 @@ pub(crate) fn deform_head_or_prop_vertex(
                 * eval_bezier_path_1d(u, 0.05, 1.12, 1.12, 0.05);
             h9_local = [x, y];
             h9_local_set = true;
-            [x, y] = kin.apply_eye_transform(x, y, ctx.is_left);
+            [x, y] = kin.apply_eye_transform_role(x, y, ctx.is_left, role);
         }
         PartRole::EyeGeneric => {
             let sy = 0.25 + ctx.eye_open.max(0.05) * 0.75;
             y = ctx.box_cy + (y - ctx.box_cy) * sy;
             h9_local = [x, y];
             h9_local_set = true;
-            [x, y] = kin.apply_eye_transform(x, y, ctx.is_left);
+            [x, y] = kin.apply_eye_transform_role(x, y, ctx.is_left, role);
         }
         PartRole::Brow => {
             let by_p = p.get(if ctx.is_left {
@@ -337,7 +400,8 @@ pub(crate) fn deform_head_or_prop_vertex(
         PartRole::MouthClosed => {
             let px1 = kin.mouth_profile.px_scale;
             let cc = eval_bezier_path_1d(u, 1.0, -0.15, -0.15, 1.0);
-            let wf = (0.92 + kin.mouth_form * 0.22 - kin.mouth_pucker * 0.36
+            let rest_width = if kin.contour.is_some() { 1.0 } else { 0.92 };
+            let wf = (rest_width + kin.mouth_form * 0.22 - kin.mouth_pucker * 0.36
                 + kin.fine.weigh(-0.14, -0.10, 0.06, 0.0))
             .max(0.45);
             x = ctx.box_cx + (x - ctx.box_cx) * wf + kin.mouth_shift_x;
@@ -418,14 +482,19 @@ pub(crate) fn deform_head_or_prop_vertex(
             let mw = (gv * std::f32::consts::PI * 0.85).sin();
             let tw = gv.powf(1.75);
             let asym = (if ctx.is_left { 1.05 } else { 0.95 }) * (1.0 + ctx.strand_lag * 0.35);
-            let sx = (ctx.hair_side1 * 15.0 * mw + ctx.hair_side2 * 30.0 * tw) * asym;
-            let ly = -ctx.hair_side2.abs() * 6.0 * tw;
+            let free = kin
+                .skull
+                .as_ref()
+                .map_or(1.0, |skull| skull.strand_weight(bx0, by0))
+                * hair_root::temple_side_scale(ctx, bx0, by0);
+            let sx = (ctx.hair_side1 * 15.0 * mw + ctx.hair_side2 * 30.0 * tw) * asym * free;
+            let ly = -ctx.hair_side2.abs() * 6.0 * tw * free;
             let r = rotate_2d(
                 x + sx,
                 y + ly,
                 ctx.side_root[0],
                 ctx.side_root[1],
-                -ctx.hair_side1 * 0.05,
+                -ctx.hair_side1 * 0.05 * free,
             );
             h9_local = r;
             h9_local_set = true;
@@ -440,9 +509,14 @@ pub(crate) fn deform_head_or_prop_vertex(
             };
             let tw = ((gv - 0.18) / 0.82).max(0.0).powf(1.65);
             let ps = 1.0 + ctx.strand_lag * 0.4;
+            let sw = kin
+                .skull
+                .as_ref()
+                .map_or(1.0, |skull| skull.strand_weight(bx0, by0))
+                * hair_root::temple_bangs_scale(ctx, bx0);
             h9_local = [
-                x + ctx.hair_front * 15.0 * tw * ps,
-                y - ctx.hair_front.abs() * 2.8 * tw,
+                x + ctx.hair_front * 15.0 * tw * ps * sw,
+                y - ctx.hair_front.abs() * 2.8 * tw * sw,
             ];
             h9_local_set = true;
             [x, y] = kin.apply_head_transform(h9_local[0], h9_local[1], role);

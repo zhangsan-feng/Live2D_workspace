@@ -1,11 +1,17 @@
+pub mod contour;
+pub mod hair_keyforms;
 mod rotation;
+pub mod skull;
 mod surface;
 pub use rotation::Rotation;
+pub use skull::SkullSurface;
 pub use surface::{Surface, migrate_residual};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct FaceTurn {
     pub version: u8,
+    pub contour: contour::Settings,
+    pub profile: Option<std::sync::Arc<contour::Profile>>,
     pub camera_input: bool,
     pub inheritance: [f32; 3],
     pub chin_height: f32,
@@ -15,6 +21,10 @@ pub struct FaceTurn {
     pub pitch_extra: f32,
     pub pitch_extra_down: f32,
     pub perspective: f32,
+    pub yaw_relief: f32,
+    pub feature_falloff: f32,
+    pub residual_gain: f32,
+    pub root_blend: f32,
     pub center: Option<[f32; 2]>,
     pub radius: Option<[f32; 2]>,
     pub eye_radius: [f32; 2],
@@ -27,6 +37,8 @@ impl Default for FaceTurn {
     fn default() -> Self {
         Self {
             version: 1,
+            contour: Default::default(),
+            profile: None,
             camera_input: false,
             inheritance: [0.25, 0.15, 0.78],
             chin_height: 1.,
@@ -36,6 +48,10 @@ impl Default for FaceTurn {
             pitch_extra: 0.,
             pitch_extra_down: 0.,
             perspective: 0.12,
+            yaw_relief: 0.22,
+            feature_falloff: 0.75,
+            residual_gain: 1.0,
+            root_blend: 1.0,
             center: None,
             radius: None,
             eye_radius: [48., 30.],
@@ -48,6 +64,7 @@ impl Default for FaceTurn {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PartTurn {
+    pub local_shape: Option<f32>,
     pub legacy: bool,
     pub depth: Option<f32>,
     pub strand: Option<String>,

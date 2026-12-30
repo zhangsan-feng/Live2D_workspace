@@ -290,7 +290,7 @@ fn tree(
             }
             let tag = if b.dynamic {
                 " · 物理"
-            } else if b.driver.is_some() {
+            } else if b.has_any_driver() {
                 " · 驱动"
             } else {
                 ""
@@ -309,7 +309,13 @@ fn tree(
         }),
     ));
     card.child(super::diagram::editor(
-        t, snap, id, selected, collider, mode,
+        t,
+        snap,
+        id,
+        selected,
+        collider,
+        mode,
+        t.ui.bone_filter,
     ))
     .child(
         view().flex().flex_row().flex_wrap().gap(px(3.0)).children(
@@ -333,7 +339,7 @@ fn tree(
     )
     .child(
         text(
-            "灰色为绑定姿态，绿色为 FK/IK；在画布中选择或拖动目标，松手提交。画布保持角色纵横比。",
+            "按功能分色：绿=主动驱动，蓝=普通控制，紫=物理从动，橙=当前选中；选中骨骼自动高亮父骨 A 与带动子骨 B。",
         )
         .text_xs()
         .text_color(rgb(L2D_TEXT_SECONDARY)),

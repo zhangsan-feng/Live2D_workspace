@@ -31,13 +31,27 @@ impl Live2DDeformState {
         let mut brow_indices = Vec::new();
 
         for (idx, meta) in manifest.parts.iter().enumerate() {
-            let resolved = resolve_role(
+            let mut resolved = resolve_role(
                 &meta.id,
                 &meta.group,
                 meta.role.as_deref(),
                 meta.side.as_deref(),
                 meta.role_as.as_deref(),
             );
+            // If `back_hair` is sliced into same-bounds numeric tiles (`back_hair_2..N`),
+            // keep tile 1 on the same `HairBackStrand` deformation path as its siblings.
+            if resolved.role == PartRole::BackHairWarp
+                && manifest.parts.iter().any(|other| {
+                    other.bounds == meta.bounds
+                        && other
+                            .id
+                            .strip_prefix(&meta.id)
+                            .and_then(|s| s.strip_prefix('_'))
+                            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                })
+            {
+                resolved.role = PartRole::HairBackStrand;
+            }
             let bust_mode = classify_bust_mode(resolved.role, meta, manifest.bust);
             // Low-resolution grids need enough samples to resolve individual fingers.
             let mut refined;
@@ -72,13 +86,15 @@ impl Live2DDeformState {
             } else {
                 meta
             };
-            let built = build_part_mesh(
-                mesh_meta,
-                resolved.role,
-                bust_mode,
-                manifest.bust,
-                grip_targets[idx],
-            );
+            let built = if resolved.role == PartRole::HairBangs
+                && manifest.face_turn.version == 2 && !meta.turn.legacy
+                && manifest.face_turn.hair_model != "legacy"
+                && !grip_targets[idx] && bust_mode == anchors::BustMode::None
+            {
+                anchors::build_fringe_mesh(mesh_meta)
+            } else {
+                build_part_mesh(mesh_meta, resolved.role, bust_mode, manifest.bust, grip_targets[idx])
+            };
             let v_count = built.base_positions.len() / 2;
             let base_v = total_vertices as u32;
             total_vertices += v_count;
@@ -191,6 +207,7 @@ impl Live2DDeformState {
                 vertex_blends,
                 opacity_blends,
                 deformer_chain: Vec::new(),
+                fringe_contact_y: None,
                 strand_bindings,
                 clip_by_index,
                 iris_margin: [0.; 2],
@@ -228,6 +245,10 @@ impl Live2DDeformState {
                 } else {
                     16
                 };
+                // A local residual must not inherit a full legacy head turn.
+                let local = manifest.face_turn.profile.is_some() && manifest.face_turn.contour.enabled
+                    && def.turn.local_shape.is_some();
+                let parent = parent.filter(|&i| !local || h9.deformers[i].turn.local_shape.is_some());
                 deformer_states.push(DeformerState::from_deformer(def, parent));
                 deformers.push(RuntimeDeformer {
                     is_rotation: def.is_rotation,
@@ -266,6 +287,9 @@ impl Live2DDeformState {
                         for &index in &chain {
                             let group = &h9.deformers[index];
                             turn.legacy |= group.turn.legacy;
+                            if index == di {
+                                turn.local_shape = turn.local_shape.or(group.turn.local_shape);
+                            }
                             turn.depth = turn.depth.or(group.turn.depth);
                             if turn.layer.is_none() {
                                 turn.layer = group.turn.layer.clone();
@@ -380,6 +404,7 @@ impl Live2DDeformState {
                 }
             }
         }
+        super::part_deform_head::hair_root::bind_fringe(&mut parts, &fringe_indices);
         let layers = super::layers::Layers::new(&parts);
         Self {
             manifest,

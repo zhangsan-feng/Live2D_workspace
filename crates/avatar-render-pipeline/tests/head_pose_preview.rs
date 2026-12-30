@@ -60,18 +60,26 @@ fn render_head_pose_previews() {
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    for (label, yaw, roll, body_yaw, gaze) in [
-        ("neutral", 0.0, 0.0, 0.0, 0.0),
-        ("left", -18.0, 0.0, -3.0, -0.7),
-        ("right", 18.0, 0.0, 3.0, 0.7),
-        ("cursor_left", -18.0, 0.0, -3.0, -0.3),
-        ("cursor_right", 18.0, 0.0, 3.0, 0.3),
-        ("eyes_only_left", 0.0, 0.0, 0.0, -0.7),
-        ("eyes_only_right", 0.0, 0.0, 0.0, 0.7),
-        ("intentional_roll", 0.0, 18.0, 0.0, 0.0),
+    for (label, yaw, pitch, roll, body_yaw, gaze) in [
+        ("neutral", 0.0, 0.0, 0.0, 0.0, 0.0),
+        ("left", -18.0, 0.0, 0.0, -3.0, -0.7),
+        ("right", 18.0, 0.0, 0.0, 3.0, 0.7),
+        ("cursor_left", -18.0, 0.0, 0.0, -3.0, -0.3),
+        ("cursor_right", 18.0, 0.0, 0.0, 3.0, 0.3),
+        ("eyes_only_left", 0.0, 0.0, 0.0, 0.0, -0.7),
+        ("eyes_only_right", 0.0, 0.0, 0.0, 0.0, 0.7),
+        ("intentional_roll", 0.0, 0.0, 18.0, 0.0, 0.0),
+        ("up", 0.0, 30.0, 0.0, 0.0, 0.0),
+        ("down", 0.0, -30.0, 0.0, 0.0, 0.0),
+        ("left_down", -30.0, -30.0, 0.0, 0.0, 0.0),
+        ("right_up", 30.0, 30.0, 0.0, 0.0, 0.0),
+        ("left_up_roll", -30.0, 30.0, -24.0, 0.0, 0.0),
+        ("right_down_roll", 30.0, -30.0, 24.0, 0.0, 0.0),
     ] {
         let mut p = Live2DParams::default();
+        p.set("ParamBreath", 0.0);
         p.set("ParamAngleX", yaw);
+        p.set("ParamAngleY", pitch);
         p.set("ParamAngleZ", roll);
         p.set("ParamBodyAngleX", body_yaw);
         p.set("ParamEyeBallX", gaze);

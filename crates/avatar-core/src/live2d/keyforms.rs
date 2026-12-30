@@ -388,6 +388,7 @@ pub fn eval_keyforms_rotation(c: &CompiledKeyforms, params: &Live2DParams) -> [f
 /// Live evaluated deformer lattice or rigid rotation transform.
 #[derive(Debug, Clone)]
 pub struct DeformerState {
+    pub(crate) head_angles_only: bool,
     pub is_rotation: bool,
     pub parent: Option<usize>,
     pub cols: usize,
@@ -430,6 +431,9 @@ impl DeformerState {
             def.bounds.y + def.bounds.h * 0.5,
         ]);
         Self {
+            head_angles_only: !def.keyforms.axes.is_empty() && def.keyforms.axes.iter().all(|axis| {
+                matches!(axis.as_str(), "ParamAngleX" | "ParamAngleY" | "ParamAngleZ")
+            }),
             is_rotation: def.is_rotation,
             parent,
             cols,

@@ -32,7 +32,7 @@ impl KeepOutZone {
             return point;
         }
         if d2 > 1e-8 {
-            let inv = 1.0 / d2.sqrt();
+            let inv = 1.0005 / d2.sqrt();
             return [
                 self.center[0] + nx * inv * self.radius[0],
                 self.center[1] + ny * inv * self.radius[1],
@@ -43,8 +43,8 @@ impl KeepOutZone {
         let rny = (rest[1] - self.center[1]) / self.radius[1];
         let rd = rnx.hypot(rny).max(1e-4);
         [
-            self.center[0] + (rnx / rd) * self.radius[0],
-            self.center[1] + (rny / rd) * self.radius[1],
+            self.center[0] + (rnx / rd) * 1.0005 * self.radius[0],
+            self.center[1] + (rny / rd) * 1.0005 * self.radius[1],
         ]
     }
 }

@@ -4,7 +4,8 @@ use crate::live2d::params::Live2DParams;
 const HEAD: [&str; 3] = ["ParamAngleX", "ParamAngleY", "ParamAngleZ"];
 const BODY: [&str; 3] = ["ParamBodyAngleX", "ParamBodyAngleY", "ParamBodyAngleZ"];
 
-/// Screen coordinates, Y down. Apply pitch, yaw, then in-plane roll.
+/// Screen coordinates, Y down and Z toward the viewer. Positive pitch moves
+/// forward points up. Apply pitch, yaw, then in-plane roll.
 #[derive(Debug, Clone, Copy)]
 pub struct Rotation(pub [[f32; 3]; 3]);
 
@@ -56,6 +57,20 @@ impl FaceTurn {
     pub fn world(&self, p: &Live2DParams) -> Rotation {
         self.neck(p)
             .compose(Rotation::from_degrees(HEAD.map(|id| p.get(id))))
+    }
+
+    /// A neck-local tilt is an in-plane rotation of the already posed face.
+    /// Camera inputs have already been converted to a full local rotation.
+    pub fn projection_angles(&self, p: &Live2DParams) -> [f32; 3] {
+        if self.camera_input {
+            return self.world(p).degrees();
+        }
+        let [yaw, pitch, roll] = HEAD.map(|id| p.get(id));
+        let mut angles = self.neck(p)
+            .compose(Rotation::from_degrees([yaw, pitch, 0.0]))
+            .degrees();
+        angles[2] += roll;
+        angles
     }
 
     pub fn camera_to_neck(&self, p: &mut Live2DParams) {

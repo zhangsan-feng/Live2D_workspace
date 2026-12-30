@@ -80,7 +80,7 @@ pub fn load_live2d_rig_cancellable(
         .and_then(|p| p.file_name())
         .and_then(|n| n.to_str())
         .unwrap_or("live2d_model");
-    let manifest = parse_rig_manifest_str(&json_text, fallback_name)?;
+    let mut manifest = parse_rig_manifest_str(&json_text, fallback_name)?;
     let rig_dir = rig_path.parent().unwrap_or_else(|| Path::new("."));
 
     // Resolve all texture paths up front.
@@ -161,6 +161,7 @@ pub fn load_live2d_rig_cancellable(
         textures.extend(res?);
     }
 
+    super::artwork::face_profile::cache(&mut manifest, &mut textures);
     Ok(LoadedLive2DRig {
         manifest,
         textures,

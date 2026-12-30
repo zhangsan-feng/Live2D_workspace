@@ -1,7 +1,8 @@
 //! Optional Studio viewport overlay. Uses authored snapshots, never real-time physics events.
 use super::super::super::WorkbenchSignals;
 use super::{
-    diagram::{commit_point, segment},
+    bone_canvas::{DrawConfig, paint_drag_cursor, paint_skeleton},
+    diagram::commit_point,
     ui::{EditMode, Target},
 };
 use avatar_core::live2d::skeleton2d::{Point, add, mul, sub};
@@ -66,8 +67,8 @@ pub(crate) fn overlay(controller: AppController, ui: WorkbenchSignals) -> impl I
             let Some(snap) = ui.skeleton_ui.snapshot.get() else {
                 return vec![];
             };
-            let Some(project) = Projection::new(snap.canvas, viewport.get(), snap.zoom, snap.pan)
-            else {
+            let vp = viewport.get();
+            let Some(project) = Projection::new(snap.canvas, vp, snap.zoom, snap.pan) else {
                 return vec![];
             };
             if snap.rig.bones.is_empty() {
@@ -119,16 +120,37 @@ pub(crate) fn overlay(controller: AppController, ui: WorkbenchSignals) -> impl I
                 ];
             }
             let selected = ui.skeleton_ui.selected;
+            let filter_now = ui.skeleton_ui.bone_filter.get();
             let rig = snap.rig.clone();
             let press = target.clone();
             let dragging = signal(false);
             let cursor = signal(None::<Point>);
+            let drag_anchor = rig.bones.get(id).and_then(|b| match mode {
+                EditMode::Head => Some(project.screen(b.tail)),
+                EditMode::Tail => Some(project.screen(b.head)),
+                _ => None,
+            });
             let commit = move |p: Point| {
-                commit_point(&target, &rig, id, collider, mode, selected, p);
+                commit_point(&target, &rig, id, collider, mode, filter_now, selected, p);
             };
             let release = commit.clone();
             let leave = commit.clone();
-            let mut panel = view()
+
+            let skeleton_painter = paint_skeleton(
+                &snap,
+                id,
+                collider,
+                filter_now,
+                |p| project.screen(p),
+                project.scale,
+                DrawConfig {
+                    compact: false,
+                    with_halo: true,
+                },
+                None,
+            );
+
+            let panel = view()
                 .absolute()
                 .top(px(0.))
                 .left(px(0.))
@@ -170,75 +192,28 @@ pub(crate) fn overlay(controller: AppController, ui: WorkbenchSignals) -> impl I
                         }
                         cursor.set(None);
                     }
-                });
-            for (i, b) in snap.rig.bones.iter().enumerate() {
-                panel = segment(
-                    panel,
-                    project.screen(b.head),
-                    project.screen(b.tail),
-                    1.,
-                    if i == id { 0xffb14b } else { 0x8793a6 },
-                );
-            }
-            for (i, b) in snap.pose.iter().enumerate() {
-                panel = segment(
-                    panel,
-                    project.screen(b.head),
-                    project.screen(b.tail),
-                    1.,
-                    if i == id { 0x65df96 } else { 0x32966b },
-                );
-            }
-            for (i, c) in snap.rig.colliders.iter().enumerate() {
-                let p = project.screen(c.center);
-                let r = c.radius * project.scale;
-                panel = panel.child(
-                    view()
+                })
+                .child(
+                    canvas(skeleton_painter)
                         .absolute()
-                        .left(px(p[0] - r))
-                        .top(px(p[1] - r))
-                        .w(px(r * 2.))
-                        .h(px(r * 2.))
-                        .rounded(px(r))
-                        .border(px(1.))
-                        .border_color(rgb(if i == collider { 0xffb14b } else { 0x579de0 }))
+                        .top(px(0.))
+                        .left(px(0.))
+                        .w(px(vp[0]))
+                        .h(px(vp[1]))
                         .pointer_events(PointerEvents::None),
-                );
-            }
-            for ik in &snap.rig.ik {
-                let p = project.screen(ik.target);
-                panel = panel.child(
-                    view()
-                        .absolute()
-                        .left(px(p[0] - 6.))
-                        .top(px(p[1] - 6.))
-                        .w(px(12.))
-                        .h(px(12.))
-                        .rounded(px(6.))
-                        .border(px(2.))
-                        .border_color(rgb(0x65df96))
-                        .pointer_events(PointerEvents::None),
-                );
-            }
-            panel = panel.child(dynamic(move || {
-                cursor
-                    .get()
-                    .map(|p| {
-                        let p = project.screen(p);
-                        view()
-                            .absolute()
-                            .left(px(p[0] - 5.))
-                            .top(px(p[1] - 5.))
-                            .w(px(10.))
-                            .h(px(10.))
-                            .rounded(px(5.))
-                            .bg(rgb(0xffffff))
-                            .pointer_events(PointerEvents::None)
-                            .into_element()
+                )
+                .child(
+                    canvas(move || match cursor.get() {
+                        Some(p) => paint_drag_cursor(project.screen(p), drag_anchor, false),
+                        None => Painter::new(),
                     })
-                    .into_iter()
-                    .collect::<Vec<_>>()
-            }));
+                    .absolute()
+                    .top(px(0.))
+                    .left(px(0.))
+                    .w(px(vp[0]))
+                    .h(px(vp[1]))
+                    .pointer_events(PointerEvents::None),
+                );
             vec![panel.into_element()]
         }))
 }

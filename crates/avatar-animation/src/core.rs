@@ -25,9 +25,14 @@ pub struct Live2DRuntimeDriver {
     yaw_limit: f32,
     smooth_ptr_x: f32,
     smooth_ptr_y: f32,
+    smooth_body_x: f32,
+    smooth_body_y: f32,
     smooth_eye_x: f32,
     smooth_eye_y: f32,
-    smooth_idle_roll: f32,
+    smooth_idle_z: f32,
+    smooth_idle_x: f32,
+    smooth_idle_y: f32,
+    smooth_idle_head_z: f32,
     last_motion_idx: usize,
     last_request: u64,
     last_mode: Live2DTrackingMode,
@@ -55,9 +60,14 @@ impl Live2DRuntimeDriver {
             yaw_limit: 30.0,
             smooth_ptr_x: 0.0,
             smooth_ptr_y: 0.0,
+            smooth_body_x: 0.0,
+            smooth_body_y: 0.0,
             smooth_eye_x: 0.0,
             smooth_eye_y: 0.0,
-            smooth_idle_roll: 0.0,
+            smooth_idle_z: 0.0,
+            smooth_idle_x: 0.0,
+            smooth_idle_y: 0.0,
+            smooth_idle_head_z: 0.0,
             last_motion_idx: 0,
             last_mode: Live2DTrackingMode::Cursor,
             pose: Default::default(),
@@ -77,9 +87,14 @@ impl Live2DRuntimeDriver {
         self.pose = Default::default();
         self.smooth_ptr_x = 0.0;
         self.smooth_ptr_y = 0.0;
+        self.smooth_body_x = 0.0;
+        self.smooth_body_y = 0.0;
         self.smooth_eye_x = 0.0;
         self.smooth_eye_y = 0.0;
-        self.smooth_idle_roll = 0.0;
+        self.smooth_idle_z = 0.0;
+        self.smooth_idle_x = 0.0;
+        self.smooth_idle_y = 0.0;
+        self.smooth_idle_head_z = 0.0;
         if let Some(meta) = &guard.runtime_meta {
             self.physics
                 .set_chains(meta.physics.as_deref(), meta.physics_fps);
@@ -167,56 +182,88 @@ impl Live2DRuntimeDriver {
                         .pointer_active
                         .then_some(scene.live2d.pointer_norm)
                 };
+                let sway_wave = (t * 0.72).sin() * 0.72 + (t * 1.18 + 0.85).sin() * 0.28;
+                let idle_turn = (t * 0.46 + 0.4).sin() * 0.65 + (t * 0.89 + 2.1).sin() * 0.35;
+                let idle_bob = (t * 1.82).sin() * 0.55 + (t * 0.58 + 1.1).sin() * 0.45;
+
                 let target_x = if let Some(pointer) = pointer {
                     pointer[0].clamp(-1.0, 1.0)
                 } else if scene.auto_idle {
-                    (t * 0.52).sin() * 0.24
+                    idle_turn * 0.30
                 } else {
                     0.0
                 };
                 let target_y = if let Some(pointer) = pointer {
                     pointer[1].clamp(-1.0, 1.0)
                 } else if scene.auto_idle {
-                    (t * 0.37 + 0.6).sin() * 0.14
+                    (t * 0.41 + 0.6).sin() * 0.16
                 } else {
                     0.0
                 };
-                // Eyes react first; head follows with a gentler, frame-rate independent response.
-                let head_k = 1.0 - (-dt * 6.8).exp();
+                // 3-tier Live2D follow-through: eyes snap first, head turns next,
+                // waist/hips lean smoothly behind with natural weight shift.
                 let eye_k = 1.0 - (-dt * 15.5).exp();
-                self.smooth_ptr_x += ((target_x * 0.96).tanh() - self.smooth_ptr_x) * head_k;
-                self.smooth_ptr_y += ((target_y * 0.96).tanh() - self.smooth_ptr_y) * head_k;
+                let head_k = 1.0 - (-dt * 6.8).exp();
+                let body_k = 1.0 - (-dt * 3.8).exp();
+                let shaped_x = (target_x * 0.96).tanh();
+                let shaped_y = (target_y * 0.96).tanh();
+                self.smooth_ptr_x += (shaped_x - self.smooth_ptr_x) * head_k;
+                self.smooth_ptr_y += (shaped_y - self.smooth_ptr_y) * head_k;
+                self.smooth_body_x += (shaped_x - self.smooth_body_x) * body_k;
+                self.smooth_body_y += (shaped_y - self.smooth_body_y) * body_k;
                 self.smooth_eye_x += ((target_x * 1.18).tanh() - self.smooth_eye_x) * eye_k;
                 self.smooth_eye_y += ((target_y * 1.18).tanh() - self.smooth_eye_y) * eye_k;
 
-                // Looking sideways should primarily be yaw, not a roll of the
-                // entire head and torso. Only a tiny resting sway remains.
-                let idle_sway = if scene.auto_idle && pointer.is_none() {
-                    (t * 0.65).sin()
+                // Autonomous living body & hip sway (full amplitude while resting,
+                // gentler breathing/weight-shift cadence underneath active gaze follow).
+                let (raw_idle_z, raw_idle_x, raw_idle_y, raw_idle_hz) = if scene.auto_idle {
+                    if pointer.is_some() {
+                        (sway_wave * 2.0, idle_turn * 1.8, idle_bob * 1.2, sway_wave * 1.2)
+                    } else {
+                        (sway_wave * 4.8, idle_turn * 4.5, idle_bob * 2.2, sway_wave * 3.2)
+                    }
                 } else {
-                    0.0
+                    (0.0, 0.0, 0.0, 0.0)
                 };
-                self.smooth_idle_roll += (idle_sway - self.smooth_idle_roll) * head_k;
-                let idle_sway = self.smooth_idle_roll;
+                self.smooth_idle_z += (raw_idle_z - self.smooth_idle_z) * body_k;
+                self.smooth_idle_x += (raw_idle_x - self.smooth_idle_x) * body_k;
+                self.smooth_idle_y += (raw_idle_y - self.smooth_idle_y) * body_k;
+                self.smooth_idle_head_z += (raw_idle_hz - self.smooth_idle_head_z) * head_k;
+
                 let cursor_yaw = self.smooth_ptr_x * self.yaw_limit;
                 let cursor_pitch = self.smooth_ptr_y * 16.0;
+                let cursor_head_roll = self.smooth_ptr_x * 3.6;
                 let ax = (next.get("ParamAngleX") + cursor_yaw).clamp(-30.0, 30.0);
                 let ay = (next.get("ParamAngleY") - cursor_pitch).clamp(-30.0, 30.0);
-                let az = (next.get("ParamAngleZ") + idle_sway * 0.65).clamp(-30.0, 30.0);
+                let az = (next.get("ParamAngleZ") + cursor_head_roll + self.smooth_idle_head_z)
+                    .clamp(-30.0, 30.0);
+                let body_x = (next.get("ParamBodyAngleX")
+                    + self.smooth_body_x * 9.5
+                    + self.smooth_idle_x)
+                    .clamp(-15.0, 15.0);
+                let body_y = (next.get("ParamBodyAngleY") - self.smooth_body_y * 5.2
+                    + self.smooth_idle_y)
+                    .clamp(-10.0, 10.0);
+                let body_z = (next.get("ParamBodyAngleZ")
+                    + self.smooth_body_x * 4.8
+                    + self.smooth_idle_z)
+                    .clamp(-12.0, 12.0);
                 // Spring targets bypass the cursor low-pass to avoid double lag.
                 if simulate {
-                    let x = (target_x * 0.96).tanh();
-                    let y = (target_y * 0.96).tanh();
                     pointer_target = Some((
                         [
-                            next.get("ParamAngleX") + x * self.yaw_limit,
-                            next.get("ParamAngleY") - y * 16.,
-                            az,
+                            (next.get("ParamAngleX") + shaped_x * self.yaw_limit).clamp(-30.0, 30.0),
+                            (next.get("ParamAngleY") - shaped_y * 16.0).clamp(-30.0, 30.0),
+                            (next.get("ParamAngleZ") + shaped_x * 3.6 + self.smooth_idle_head_z)
+                                .clamp(-30.0, 30.0),
                         ],
                         [
-                            next.get("ParamBodyAngleX") + x * 4.,
-                            next.get("ParamBodyAngleY") - y * 2.,
-                            next.get("ParamBodyAngleZ") + idle_sway * 0.25,
+                            (next.get("ParamBodyAngleX") + shaped_x * 9.5 + self.smooth_idle_x)
+                                .clamp(-15.0, 15.0),
+                            (next.get("ParamBodyAngleY") - shaped_y * 5.2 + self.smooth_idle_y)
+                                .clamp(-10.0, 10.0),
+                            (next.get("ParamBodyAngleZ") + shaped_x * 4.8 + self.smooth_idle_z)
+                                .clamp(-12.0, 12.0),
                             next.get("ParamBodyPosX"),
                             next.get("ParamBodyPosY"),
                             next.get("ParamBodyPosZ"),
@@ -241,18 +288,9 @@ impl Live2DRuntimeDriver {
                     "ParamEyeBallY",
                     (next.get("ParamEyeBallY") - eye_y).clamp(-1.0, 1.0),
                 );
-                next.set(
-                    "ParamBodyAngleX",
-                    (next.get("ParamBodyAngleX") + self.smooth_ptr_x * 4.0).clamp(-15.0, 15.0),
-                );
-                next.set(
-                    "ParamBodyAngleY",
-                    (next.get("ParamBodyAngleY") - self.smooth_ptr_y * 2.0).clamp(-10.0, 10.0),
-                );
-                next.set(
-                    "ParamBodyAngleZ",
-                    (next.get("ParamBodyAngleZ") + idle_sway * 0.25).clamp(-12.0, 12.0),
-                );
+                next.set("ParamBodyAngleX", body_x);
+                next.set("ParamBodyAngleY", body_y);
+                next.set("ParamBodyAngleZ", body_z);
                 if scene.auto_idle {
                     let breath_wave = (t * 1.15).sin();
                     let arm_r = (next.get("ParamArmR")
@@ -398,8 +436,15 @@ impl Live2DRuntimeDriver {
             &mut self.filtered_skeleton_params,
         );
         let base_pose = if driven {
+            if skeleton.skeleton_driven.as_ref() != &self.driven_skeleton_pose {
+                std::sync::Arc::make_mut(&mut skeleton.skeleton_driven)
+                    .clone_from(&self.driven_skeleton_pose);
+            }
             self.driven_skeleton_pose.as_slice()
         } else {
+            if !std::sync::Arc::ptr_eq(&skeleton.skeleton_driven, &skeleton.skeleton_authored) {
+                skeleton.skeleton_driven = skeleton.skeleton_authored.clone();
+            }
             skeleton.skeleton_authored.as_slice()
         };
         let simulated = self.skeleton_physics.step_with_motion(

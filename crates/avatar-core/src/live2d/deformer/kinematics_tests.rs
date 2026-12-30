@@ -60,7 +60,7 @@ fn neck_tracks_head_at_the_top_and_body_at_the_collar() {
 
             for dx in [-40.0, 0.0, 40.0] {
                 let x = kin.head_base_x + dx;
-                let y = kin.head_base_y;
+                let y = kin.head_base_y - kin.neck_span;
                 near(
                     kin.apply_neck_deform(x, y),
                     kin.apply_head_transform(x, y, PartRole::FaceBase),
@@ -267,4 +267,120 @@ fn base_delta_migration_preserves_authored_result() {
     let b = new.apply_head_transform(650.,278.,PartRole::CatEar);
     let d = migrate_residual([4.,-6.],a,b);
     near([a[0]+4.,a[1]-6.],[b[0]+d[0],b[1]+d[1]]);
+}
+
+#[test]
+fn pitch_moves_features_up_and_preserves_neck_length() {
+    for version in [1, 2] {
+        let mut rig = fixture(None);
+        rig.face_turn.version = version;
+        let anchors = compute_unified_anchors(&rig);
+        let mut p = Live2DParams::default();
+        p.set("ParamBreath", 0.0);
+        for yaw in [-30.0, 0.0, 30.0] {
+            for roll in [-30.0, 0.0, 30.0] {
+                p.set("ParamAngleX", yaw);
+                p.set("ParamAngleZ", roll);
+                let mut previous = [f32::INFINITY; 4];
+                for pitch in [-30.0, -15.0, 0.0, 15.0, 30.0] {
+                    p.set("ParamAngleY", pitch);
+                    let kin = FrameKinematics::prepare(&p, &rig, &anchors, 0.0, true, false, false);
+                    let top = kin.apply_neck_deform(765.0, kin.head_base_y);
+                    near(top, [kin.live_head_x, kin.live_head_y]);
+                    for x in [725.0, 765.0, 805.0] {
+                        let mut path = 0.0;
+                        let mut last = kin.apply_neck_deform(x, kin.head_base_y);
+                        for i in 1..=8 {
+                            let y = kin.head_base_y + kin.neck_span * i as f32 / 8.0;
+                            let point = kin.apply_neck_deform(x, y);
+                            path += (point[0] - last[0]).hypot(point[1] - last[1]);
+                            last = point;
+                        }
+                        assert!((path - kin.neck_span).abs() < 0.001, "neck at {x}: {path}");
+                    }
+                    let features = [
+                        kin.apply_eye_transform(818.5, 384.0, true),
+                        kin.apply_eye_transform(711.5, 384.0, false),
+                        kin.apply_head_transform(765.0, 420.0, PartRole::Nose),
+                        kin.apply_head_transform(765.0, 450.0, PartRole::MouthClosed),
+                    ];
+                    for (i, [x, y]) in features.into_iter().enumerate() {
+                        let local_y = (y - top[1]) * kin.cos_head_roll - (x - top[0]) * kin.sin_head_roll;
+                        assert!(local_y < previous[i], "v{version} {yaw} {pitch} {roll} feature {i}");
+                        previous[i] = local_y;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn offset_neck_stays_attached_to_the_collar_and_head() {
+    let mut rig = fixture(Some(550.0 / 2720.0));
+    rig.face_turn.version = 2;
+    rig.head_pivot[0] += 14.0;
+    let anchors = compute_unified_anchors(&rig);
+    let mut p = Live2DParams::default();
+    p.apply_patch(&[
+        ("ParamBodyAngleZ", 10.0), ("ParamBodyAngleX", 8.0),
+        ("ParamAngleZ", -30.0), ("ParamAngleY", 25.0), ("ParamAngleX", -23.0),
+    ]);
+    let kin = FrameKinematics::prepare(&p, &rig, &anchors, 0.0, true, false, false);
+    let top = kin.apply_neck_deform(kin.head_base_x, kin.head_base_y);
+    let bottom = kin.apply_neck_deform(kin.neck_base_x, kin.neck_collar_y);
+    near(top, [kin.live_head_x, kin.live_head_y]);
+    near(bottom, kin.eval_body_point(kin.neck_base_x, kin.neck_collar_y, 1.0, true));
+    let length = (top[0] - bottom[0]).hypot(top[1] - bottom[1]);
+    assert!((length - kin.neck_span.hypot(14.0)).abs() < 0.001);
+}
+
+#[test]
+fn surface_roll_preserves_projected_distances_even_beyond_the_head() {
+    use crate::live2d::head_turn::Surface;
+    let config = fixture(None).face_turn;
+    let center = [765.0, 355.0];
+    let radius = [115.5, 159.5];
+    let base = Surface::new(&config, center, radius, [23.0, -18.0, 0.0]);
+    for roll in [-30.0_f32, 30.0] {
+        let tilted = Surface::new(&config, center, radius, [23.0, -18.0, roll]);
+        for point in [[720.0, 375.0], [765.0, 490.0], [870.0, 900.0]] {
+            let [x, y] = base.project(point, 0.0, None);
+            near(
+                tilted.project(point, 0.0, None),
+                rotate_2d(x, y, center[0], center[1], roll.to_radians()),
+            );
+        }
+    }
+}
+
+#[test]
+fn yaw_mirrors_cheeks_without_tilting_the_jaw() {
+    use crate::live2d::head_turn::Surface;
+    let config = fixture(None).face_turn;
+    let center = [765.0, 355.0];
+    let surface = |yaw, pitch| Surface::new(&config, center, [115.5, 159.5], [yaw, pitch, 0.0]);
+    for pitch in [-30.0, 0.0, 30.0] {
+        let right = surface(30.0, pitch);
+        let left = surface(-30.0, pitch);
+        for y in [355.0, 395.0, 450.0, 490.0] {
+            let a = right.project([685.0, y], 0.0, None);
+            let b = right.project([845.0, y], 0.0, None);
+            let c = left.project([845.0, y], 0.0, None);
+            near(a, [1530.0 - c[0], c[1]]);
+            assert!((a[1] - b[1]).abs() < 0.001);
+            let middle = right.project([765.0, y], 0.0, None);
+            assert!(middle[0] - a[0] > b[0] - middle[0] && b[0] > middle[0]);
+        }
+        let brow = right.project(center, 0.0, None);
+        let chin = right.project([765.0, 490.0], 0.0, None);
+        assert!((chin[0] - brow[0]).abs() < 5.0);
+        let eye_width = |x: f32| {
+            let socket = Some([x, 384.0]);
+            let a = right.project([x - 20.0, 384.0], 0.24, socket);
+            let b = right.project([x + 20.0, 384.0], 0.24, socket);
+            b[0] - a[0]
+        };
+        assert!(eye_width(711.5) > eye_width(818.5) && eye_width(818.5) > 15.0);
+    }
 }

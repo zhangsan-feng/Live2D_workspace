@@ -23,7 +23,7 @@ fn path() -> std::path::PathBuf {
 fn legacy() {
     let mut source: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(path()).unwrap()).unwrap();
-    // Reconstruct the pre-M1 fixture from the current pilot before checking its original hash.
+    // Exercise the legacy eyelid path without the optional M1/M2 configuration.
     source["faceTurn"].as_object_mut().unwrap().remove("version");
     for part in source["parts"].as_array_mut().unwrap() {
         let part = part.as_object_mut().unwrap();
@@ -58,11 +58,11 @@ fn legacy() {
             }
         }
     }
-    // FNV-1a of the pre-M1 little-endian vertex buffer, 11 poses.
+    // FNV-1a of 11 full meshes, including the corrected legacy head and neck placement.
     let hash = values.iter().fold(0xcbf29ce484222325_u64, |h, &b| {
         (h ^ u64::from(b)).wrapping_mul(1099511628211)
     });
-    assert_eq!(hash, 0xc2fa5aaf9d03d3b0);
+    assert_eq!(hash, 0xf787d21d1e9c0030);
     println!("legacy vertex drift 0 px, {} vertices", values.len() / 8);
 }
 
