@@ -93,7 +93,7 @@ impl RenderSurfaceMode {
             return (state.params.clone(), state.elapsed_sec, false);
         }
         let drives = self.drives_live2d(state.input_owner, workspace_dim, pet_dim);
-        if drives {
+        if drives || state.tracking_mode == Live2DTrackingMode::NaturalStand {
             (state.params.clone(), state.elapsed_sec, false)
         } else {
             (state.manual_params.clone(), 0.0, true)
@@ -114,9 +114,12 @@ pub struct AvatarRenderPipeline {
     live2d_renderer: Option<Live2DRenderer>,
     last_eval_params: Option<Live2DParams>,
     last_passive_preview: bool,
+    last_tracking_mode: Option<Live2DTrackingMode>,
     last_eval_layer_rev: u64,
     last_eval_head9axis: bool,
     last_eval_rig_rev: u64,
+    last_node_animation_time: Option<f32>,
+    last_layer_tree: Arc<avatar_core::live2d::layer_tree::LayerTree2D>,
     last_bones: Arc<avatar_core::live2d::bones::BoneRig>,
     last_bone_pose: avatar_core::live2d::bones::BonePose,
     last_skeleton: Arc<avatar_core::live2d::skeleton2d::SkeletonRig>,
@@ -143,9 +146,12 @@ impl AvatarRenderPipeline {
             live2d_renderer: None,
             last_eval_params: None,
             last_passive_preview: false,
+            last_tracking_mode: None,
             last_eval_layer_rev: u64::MAX,
             last_eval_head9axis: true,
             last_eval_rig_rev: 0,
+            last_layer_tree: Default::default(),
+            last_node_animation_time: None,
             last_bones: Default::default(),
             last_bone_pose: Default::default(),
             last_skeleton: Default::default(),
@@ -215,7 +221,7 @@ impl AvatarRenderPipeline {
                 }
             });
             if let Some(mut rig) = rig_opt {
-                let mut deformer = Live2DDeformState::new(rig.manifest);
+                let deformer = Live2DDeformState::new(rig.manifest);
                 let mut renderer = if format_changed || self.live2d_renderer.is_none() {
                     Live2DRenderer::new(ctx, format)
                 } else {
@@ -227,8 +233,7 @@ impl AvatarRenderPipeline {
                     deformer.static_indices(),
                     deformer.static_wire_indices(),
                 );
-                // CPU index buffers are now on GPU; free CPU copies.
-                deformer.release_cpu_indices();
+                // Retain source indices for non-destructive authored topology.
                 self.live2d_deformer = Some(deformer);
                 self.live2d_renderer = Some(renderer);
             } else {
@@ -247,7 +252,9 @@ impl AvatarRenderPipeline {
             && let Some(path) = self.live2d_source_path.as_ref()
             && let Ok(mut rig) = load_live2d_rig_from_path(path)
         {
-            let mut deformer = Live2DDeformState::new(rig.manifest);
+            self.last_eval_params=None;
+            self.last_eval_rig_rev=u64::MAX;
+            let deformer = Live2DDeformState::new(rig.manifest);
             let mut renderer = Live2DRenderer::new(ctx, format);
             renderer.upload_rig_consuming(
                 ctx,
@@ -255,7 +262,7 @@ impl AvatarRenderPipeline {
                 deformer.static_indices(),
                 deformer.static_wire_indices(),
             );
-            deformer.release_cpu_indices();
+
             self.live2d_deformer = Some(deformer);
             self.live2d_renderer = Some(renderer);
         }
@@ -307,8 +314,11 @@ impl StageRenderer for AvatarRenderPipeline {
                 .surface_mode
                 .drives_live2d(guard.live2d.input_owner, workspace_dim, pet_dim)
         {
-            let enable_idle = guard.auto_idle;
-            guard.params.step_idle(dt_secs, enable_idle);
+            let mode = guard.live2d.tracking_mode;
+            let enable_idle = mode.natural_idle(guard.auto_idle);
+            if mode != Live2DTrackingMode::Still {
+                guard.params.step_idle(dt_secs, enable_idle);
+            }
             if let Some(stepper) = self.stepper.as_mut() {
                 stepper(dt_secs, &mut guard);
             }
@@ -377,12 +387,22 @@ impl StageRenderer for AvatarRenderPipeline {
                 } else {
                     (guard.zoom, guard.offset)
                 };
-                let (live2d_params, elapsed_sec, passive_preview) =
+                let (mut live2d_params, mut elapsed_sec, mut passive_preview) =
                     self.surface_mode
                         .live2d_preview(&guard.live2d, workspace_dim, pet_dim);
                 let head9axis = guard.live2d.head9axis_enabled;
                 let show_wireframe = !is_pet && !is_obs && guard.live2d.show_wireframe;
                 let layer_rev = guard.live2d.layer_revision;
+                let layer_tree = guard.live2d.layer_tree.clone();
+                let animation_time = (layer_tree.animation_duration() > 0.0).then_some(guard.live2d.node_animation.time);
+                let tracking_mode = guard.live2d.tracking_mode;
+                let still = tracking_mode == Live2DTrackingMode::Still;
+                let node_animating = !still && animation_time.is_some() && guard.live2d.node_animation.playing;
+                if passive_preview && animation_time.is_some() {
+                    live2d_params = guard.live2d.params.clone();
+                    elapsed_sec = guard.live2d.elapsed_sec;
+                    passive_preview = false;
+                }
                 let bones = guard.live2d.bones.clone();
                 let skeleton = guard.live2d.skeleton.clone();
                 let skeleton_authored = guard.live2d.skeleton_authored.clone();
@@ -416,15 +436,17 @@ impl StageRenderer for AvatarRenderPipeline {
                     }
                     _ => PointerInput::Inactive,
                 };
-                let continuous = (guard.live2d.tracking_mode == Live2DTrackingMode::Pose
+                let continuous = tracking_mode == Live2DTrackingMode::NaturalStand || node_animating || (guard.live2d.tracking_mode == Live2DTrackingMode::Pose
                     && guard.live2d.input.pose().is_some())
                     || (guard.live2d.tracking_mode == Live2DTrackingMode::Demo
                         && guard.live2d.motion_playing);
                 // Physics must keep ticking even with breathing and blinking disabled.
                 let gentle_idle =
-                    guard.auto_idle || (guard.enable_physics && guard.live2d.physics.enabled);
-                let manual_static = passive_preview
+                    !still && (tracking_mode.natural_idle(guard.auto_idle)
+                        || (guard.enable_physics && guard.live2d.physics.enabled));
+                let manual_static = passive_preview || still
                     || (guard.live2d.tracking_mode == Live2DTrackingMode::Manual
+                        && !guard.auto_idle
                         && !guard.enable_physics);
 
                 drop(guard);
@@ -447,6 +469,9 @@ impl StageRenderer for AvatarRenderPipeline {
                         .as_ref()
                         .is_none_or(|prev| params_differ(prev, &live2d_params, 0.04));
                     let deform_dirty = passive_preview != self.last_passive_preview
+                        || self.last_tracking_mode != Some(tracking_mode)
+                        || !Arc::ptr_eq(&layer_tree, &self.last_layer_tree)
+                        || animation_time != self.last_node_animation_time
                         || !Arc::ptr_eq(&bones, &self.last_bones)
                         || bone_pose != self.last_bone_pose
                         || !Arc::ptr_eq(&skeleton, &self.last_skeleton)
@@ -461,11 +486,13 @@ impl StageRenderer for AvatarRenderPipeline {
 
                     if deform_dirty {
                         deformer.sync_shared_skeleton(&skeleton);
-                        deformer.evaluate(
+                        deformer.evaluate_with_tree_at(
                             &live2d_params,
                             elapsed_sec,
                             head9axis,
                             &hidden_layers,
+                            Some(&layer_tree),
+                            animation_time,
                             &mut self.live2d_frame,
                         );
                         deformer.apply_bone_skin(
@@ -480,12 +507,25 @@ impl StageRenderer for AvatarRenderPipeline {
                             &skeleton_driven,
                             &mut self.live2d_frame,
                         );
+                        deformer.apply_node_animation(&mut self.live2d_frame);
+                        let topology = deformer.apply_edited_topology(&layer_tree,&mut self.live2d_frame);
+                        let topology_changed = !Arc::ptr_eq(&layer_tree,&self.last_layer_tree) || self.last_eval_rig_rev!=self.live2d_loaded_rev;
+                        if topology_changed {
+                            if let Some((indices,wire))=topology {
+                                renderer.upload_mesh_indices(ctx,&indices,&wire);
+                            } else if self.last_layer_tree.nodes.iter().any(|n|n.capabilities.topology.is_some()) {
+                                renderer.upload_mesh_indices(ctx,deformer.static_indices(),deformer.static_wire_indices());
+                            }
+                        }
+                        self.last_node_animation_time = animation_time;
+                        self.last_layer_tree = layer_tree;
                         self.last_bones = bones;
                         self.last_bone_pose = bone_pose;
                         self.last_skeleton = skeleton;
                         self.last_skeleton_pose = skeleton_pose;
                         self.last_eval_params = Some(live2d_params);
                         self.last_passive_preview = passive_preview;
+                        self.last_tracking_mode = Some(tracking_mode);
                         self.last_eval_layer_rev = layer_rev;
                         self.last_eval_head9axis = head9axis;
                         self.last_eval_rig_rev = self.live2d_loaded_rev;

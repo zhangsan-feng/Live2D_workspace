@@ -22,6 +22,8 @@ struct DrawUniform {
     fx0: vec4<f32>,
     // rgb = shadow/wire color, a = alpha_cutoff
     shadow_col: vec4<f32>,
+    multiply: vec4<f32>,
+    screen: vec4<f32>,
     // x = mode, y = use_clip (0=none, 1=normal, 2=invert), z = mask_layer
     flags: vec4<u32>,
 };
@@ -187,7 +189,8 @@ fn fs_normal(in: VsOut) -> @location(0) vec4<f32> {
         discard;
     }
 
-    var rgb = tex.rgb * final_scale;
+    var rgb = tex.rgb * final_scale * draw.multiply.rgb;
+    rgb = rgb * (vec3<f32>(1.0) - draw.screen.rgb) + vec3<f32>(out_a) * draw.screen.rgb;
 
     let led_glow = draw.fx0.y;
     let sparkle = draw.fx0.z;

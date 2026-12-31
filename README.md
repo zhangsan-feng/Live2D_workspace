@@ -24,3 +24,4 @@
 
 截图为开发过程中的实际界面，菜单和功能以当前版本为准。第三方角色素材仅用于演示，不随源码分发。
 
+参考项目  L2D-Open-Workflow  langcore-live2d-studio  zipzi-2d

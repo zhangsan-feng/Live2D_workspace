@@ -113,8 +113,18 @@ impl AppController {
 
     pub fn toggle_layer(&self, layer_id: &str) -> bool {
         let res = if let Ok(mut guard) = self.scene.lock() {
+            let before = super::edit_history::AuthoringState::capture(&guard);
+            let visible = guard.toggle_layer_visibility(layer_id);
+            if let Some(nid) = guard.live2d.layer_tree.find_by_part(layer_id) {
+                let tree = std::sync::Arc::make_mut(&mut guard.live2d.layer_tree);
+                if let Some(node) = tree.node_mut(nid) {
+                    node.visible = visible;
+                }
+                guard.live2d.layer_tree_revision = guard.live2d.layer_tree_revision.wrapping_add(1);
+            }
             guard.live2d.layer_revision = guard.live2d.layer_revision.wrapping_add(1);
-            guard.toggle_layer_visibility(layer_id)
+            self.record_authoring_edit(before, &guard, None);
+            visible
         } else {
             true
         };

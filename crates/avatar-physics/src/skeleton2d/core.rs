@@ -25,6 +25,7 @@ pub struct SkeletonMotionInput {
 
 #[derive(Default)]
 pub struct SkeletonPhysics {
+    generic: super::generic::GenericPhysics,
     rig: Arc<SkeletonRig>,
     topo_order: Vec<usize>,
     effective_anchors: Vec<BoneAnchor>,
@@ -80,6 +81,13 @@ impl SkeletonPhysics {
         motion: SkeletonMotionInput,
         enabled: bool,
     ) -> Option<&SkeletonPose> {
+        if rig.evaluation.generic() {
+            if !self.offsets.is_empty() {
+                self.reset_state();
+            }
+            return self.generic.step(rig, authored, dt, enabled);
+        }
+        self.generic = Default::default();
         if !enabled || !rig.bones.iter().any(|b| b.dynamic) || authored.len() != rig.bones.len() {
             self.reset_state();
             return None;
@@ -223,12 +231,14 @@ impl SkeletonPhysics {
                 let axis = rotate([rest[0] / bone_len, rest[1] / bone_len], world_angle);
                 let tangent = [-axis[1], axis[0]];
 
-                // 1. Real 2D tangential inertial torque from this joint's actual 2D acceleration.
+                // 1. Real 2D tangential inertial torque from this joint's actual 2D acceleration
+                //    (clamped smoothly so sudden view/cursor flicks produce graceful follow-through
+                //    rather than random violent cloth thrashing).
                 let a2 = head_accels[i];
-                let linear_torque = (-dot(a2, tangent) / eff_len).clamp(-160.0, 160.0);
+                let linear_torque = (-dot(a2, tangent) / eff_len).clamp(-48.0, 48.0);
 
                 // 2. Anchor angular acceleration torque.
-                let angular_torque = -anchor_ang_accel * 0.7;
+                let angular_torque = (-anchor_ang_accel * 0.55).clamp(-32.0, 32.0);
 
                 // 3. Parent-to-child chain wave coupling (whip / S-curve lag).
                 let (chain_torque, target_offset) = match b.parent {

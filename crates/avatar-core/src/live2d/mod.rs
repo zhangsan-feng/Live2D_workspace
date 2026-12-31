@@ -3,6 +3,7 @@
 pub mod bones;
 pub mod deformer;
 pub mod head_turn;
+pub mod layer_tree;
 pub mod strand;
 pub mod grip_glue;
 pub mod hand3d;

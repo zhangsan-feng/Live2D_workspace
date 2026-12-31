@@ -50,6 +50,7 @@ fn projected_bone(
             across_taper,
             depth,
         }),
+        linear: None,
     }
 }
 
@@ -85,7 +86,7 @@ fn project_arm(
     let old_hand = pose[hand];
     let mut base_upper = sub(authored[upper].tail, authored[upper].head);
     if a < 0.0 {
-        base_upper = rotate(base_upper, old_upper.angle - authored[upper].angle);
+        base_upper = rotate(base_upper, rig.bones[upper].driver.as_ref().map_or(0.0, |d| d.eval(a)));
     }
     let base_lower = sub(authored[lower].tail, authored[lower].head);
     let base_hand = sub(authored[hand].tail, authored[hand].head);
@@ -270,6 +271,25 @@ fn project_arm(
         0.0,
         wrist_z,
     );
+    // The sagittal projection owns only the arm/elbow lift channels. Carry the
+    // already solved torso, clavicle and secondary sway into the projected pose.
+    let arm_delta = rig.bones[upper].driver.as_ref().map_or(0.0, |d| d.eval(a));
+    let elbow_delta = rig.bones[lower].driver.as_ref().map_or(0.0, |d| d.eval(e));
+    let follow = (old_upper.angle - authored[upper].angle - arm_delta) * (1.0-heart);
+    let elbow_follow = (old_lower.angle - old_upper.angle
+        - authored[lower].angle + authored[upper].angle - elbow_delta) * (1.0-heart);
+    let turn_about = |b: &mut BoneTransform, pivot: Point, angle: f32| {
+        b.head = add(pivot, rotate(sub(b.head, pivot), angle));
+        b.tail = add(pivot, rotate(sub(b.tail, pivot), angle));
+        b.angle += angle;
+    };
+    for id in [upper, lower, hand] {
+        turn_about(&mut pose[id], shoulder, follow);
+    }
+    let elbow_pivot = pose[lower].head;
+    for id in [lower, hand] {
+        turn_about(&mut pose[id], elbow_pivot, elbow_follow);
+    }
     // Attached sleeve pendulums keep their simulated relative joint angle;
     // only their attachment points follow the projected arm. No skirt or hair
     // branch is visited by this traversal.
@@ -309,6 +329,7 @@ fn project_arm(
                 rest_axis: mul(rest_vec, 1.0 / rest_len),
                 scale: sc,
                 projection: None,
+                linear: None,
             };
             ready[i] = true;
             progress = true;

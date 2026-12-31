@@ -5,11 +5,16 @@ pub mod arm_pose;
 mod attachments;
 mod bone_skin;
 mod build;
+pub mod setup_mesh;
 mod eye_gaze;
 mod eye_lids;
+mod generic;
+mod warp_subdivision;
 mod hand2d;
 pub mod kinematics;
 mod layers;
+mod node_animation;
+mod edited_topology;
 pub mod part_deform;
 mod part_deform_head;
 mod shared_skin;
@@ -62,6 +67,7 @@ pub struct Live2DDrawItem {
     pub clip_invert: bool,
     pub blend: PartBlendMode,
     pub opacity: f32,
+    pub color: super::layer_tree::appearance::LayerColor,
     pub led_glow: f32,
     pub cheek_blush: f32,
     pub sparkle_boost: f32,
@@ -86,6 +92,7 @@ pub struct Live2DFrameOutput {
     pub vertices: Vec<Live2DVertex>,
     pub draw_items: Vec<Live2DDrawItem>,
     pub mask_sources: Vec<Live2DDrawItem>,
+    pub isolated_groups: Vec<Vec<(usize,f32)>>,
     pub fringe_indices: Vec<usize>,
     pub lash_through_indices: Vec<usize>,
     pub brow_indices: Vec<usize>,
@@ -99,6 +106,8 @@ pub struct Live2DFrameOutput {
 }
 
 struct RuntimeDeformer {
+    id: String,
+    authored_parent: Option<usize>,
     is_rotation: bool,
     is_cubic_bezier: bool,
     keyforms: CompiledKeyforms,
@@ -146,6 +155,10 @@ pub struct Live2DDeformState {
     arm_pose: arm_pose::ArmPoseSwapState,
     eye_motion: [eye_gaze::EyeMotion; 2],
     layers: layers::Layers,
+    layer_tree_flip: super::layer_tree::LayerFlipState,
+    last_node_animation: Vec<Option<super::layer_tree::animation::NodeAnimationSample>>,
+    last_node_animation_z: Vec<f32>,
+    last_node_physics_deformer: Vec<bool>,
     last_eval_time: Option<f32>,
     last_eval_dt: f32,
 }
@@ -180,6 +193,7 @@ impl Live2DDeformState {
         shared: &super::skeleton2d::SkeletonRig,
         out: &mut Live2DFrameOutput,
     ) {
+        if shared.evaluation.generic() { return; }
         for part in &self.parts {
             // Shared-tree binding takes precedence; legacy settings are retained for unbind.
             if shared.layers.contains_key(&part.meta.id) {
@@ -233,6 +247,7 @@ impl Live2DDeformState {
 
     pub fn reset_layers(&mut self) {
         self.layers.reset();
+        self.layer_tree_flip.reset();
     }
 
     /// Evaluates one frame of deformation into `out` (reusing its allocations).
@@ -244,6 +259,66 @@ impl Live2DDeformState {
         hidden_layers: &[String],
         out: &mut Live2DFrameOutput,
     ) {
+        self.evaluate_with_tree(params, time_secs, head9axis_enabled, hidden_layers, None, out);
+    }
+
+    /// Evaluates one frame of deformation driven by an optional unified [`LayerTree2D`]
+    /// (group-inherited visibility, opacity, deformer warp scaling, and bottom-leaf draw chain).
+    pub fn evaluate_with_tree(
+        &mut self, params: &Live2DParams, time_secs: f32, head9axis_enabled: bool,
+        hidden_layers: &[String], layer_tree: Option<&super::layer_tree::LayerTree2D>,
+        out: &mut Live2DFrameOutput,
+    ) {
+        self.evaluate_with_tree_at(params,time_secs,head9axis_enabled,hidden_layers,layer_tree,None,out);
+    }
+
+    pub fn evaluate_with_tree_at(
+        &mut self,
+        params: &Live2DParams,
+        time_secs: f32,
+        head9axis_enabled: bool,
+        hidden_layers: &[String],
+        layer_tree: Option<&super::layer_tree::LayerTree2D>,
+        animation_time: Option<f32>,
+        out: &mut Live2DFrameOutput,
+    ) {
+        let is_generic = self.shared_skin_cache.rig.evaluation.generic();
+        let hybrid_25d = is_generic && self.shared_skin_cache.rig.evaluation.volumetric_25d;
+        if is_generic && !hybrid_25d {
+            self.evaluate_generic(params, time_secs, hidden_layers, layer_tree, animation_time, out);
+            return;
+        }
+        // In Live2D+Spine hybrid mode, strip body/roll/arm/Physics3 secondary sway from the
+        // local 2.5D deformer so SP2D skeleton, IK, and Spine 4.2 physics own them with zero
+        // double-motion while keeping full 3D volumetric head turn, curved blinking, gaze,
+        // mouth articulation, bust breathing, and bangs dome sculpting.
+        let hybrid_local_params;
+        let params = if hybrid_25d {
+            let mut p = shared_skin::suppress_physics3_sway_params(params);
+            for id in [
+                "ParamAngleZ",
+                "ParamBodyAngleX",
+                "ParamBodyAngleY",
+                "ParamBodyAngleZ",
+                "ParamBodyPosX",
+                "ParamBodyPosY",
+                "ParamBodyPosZ",
+                "ParamArmL",
+                "ParamArmR",
+                "ParamElbowL",
+                "ParamElbowR",
+                "ParamWristL",
+                "ParamWristR",
+                "ParamForearmSwayL",
+                "ParamForearmSwayR",
+            ] {
+                p.set(id, 0.0);
+            }
+            hybrid_local_params = p;
+            &hybrid_local_params
+        } else {
+            params
+        };
         // Sync visibility with hand gesture switching + user hidden layers.
         let gesture_r_f = params.get("ParamHandRGesture").clamp(0.0, 5.0);
         let gesture_l_f = params.get("ParamHandLGesture").clamp(0.0, 5.0);
@@ -281,14 +356,31 @@ impl Live2DDeformState {
         let cheek = params.get("ParamCheek").clamp(0., 1.);
         out.hand3d = [None, None];
         out.arm_shadow = ArmDepthShadow::default();
+        let resolved_tree = layer_tree
+            .filter(|t| !t.is_empty())
+            .map(|t| super::layer_tree::resolve_layer_tree_at(t, Some(params), &mut self.layer_tree_flip, animation_time));
+        out.isolated_groups = self.parts.iter().map(|p|resolved_tree.as_ref().and_then(|r|r.for_part(&p.meta.id)).map_or_else(Vec::new,|l|l.isolated_groups.clone())).collect();
+        self.last_node_animation.clear();
+        self.last_node_animation_z.clear();
+        self.last_node_physics_deformer.clear();
         for (idx, part) in self.parts.iter_mut().enumerate() {
             part.meta.opacity = self.manifest.parts[idx].opacity;
             let authored_vis = self.manifest.parts[idx].visible;
             let tear = matches!(part.meta.id.as_str(), "eye_R_tear" | "eye_L_tear");
             let blush = part.role == PartRole::Blush;
-            part.meta.visible = (authored_vis
+            let tree_leaf = resolved_tree
+                .as_ref()
+                .and_then(|rt| rt.for_part(&part.meta.id));
+            self.last_node_animation.push(tree_leaf.map(|l| l.animation.clone()));
+            self.last_node_animation_z.push(tree_leaf.map_or(part.meta.z_index, |l|l.effective_z));
+            self.last_node_physics_deformer.push(
+                tree_leaf.is_some_and(|l| l.physics_owner == super::layer_tree::PhysicsOwnership::Deformer),
+            );
+            let tree_vis = tree_leaf.is_none_or(|l| l.visible);
+            part.meta.visible = (authored_vis || tree_leaf.is_some_and(|l| l.animation_show)
                 || (tear && tears > 0.004)
                 || (blush && cheek > 0.004))
+                && tree_vis
                 && !hidden_layers.iter().any(|h| h == &part.meta.id);
             if tear && !authored_vis {
                 part.meta.opacity = self.manifest.parts[idx].opacity * tears;
@@ -296,10 +388,20 @@ impl Live2DDeformState {
             if blush && !authored_vis {
                 part.meta.opacity = self.manifest.parts[idx].opacity * cheek;
             }
+            if let Some(leaf) = tree_leaf {
+                part.meta.opacity = (part.meta.opacity * leaf.opacity_scale).clamp(0.0, 1.0);
+            }
         }
         self.update_hands(params, hidden_layers);
         self.arm_pose.step_and_visibility(params, self.last_eval_dt, hidden_layers, &mut self.parts);
 
+        if let Some(rt) = &resolved_tree {
+            for part in &mut self.parts {
+                if rt.for_part(&part.meta.id).is_some_and(|l| l.animation_visibility_controlled && !l.visible) {
+                    part.meta.visible = false;
+                }
+            }
+        }
         let turn_on = head9axis_enabled && self.manifest.capabilities.head9axis;
 
         // Evaluate deformer tree.
@@ -331,7 +433,9 @@ impl Live2DDeformState {
                     }
                 }
             }
-            if def.is_cubic_bezier && def.live_dx.len() == 16 {
+            if warp_subdivision::update(def, &mut self.deformer_states, di, layer_tree.and_then(|tree|tree.warp_subdivision.get(&def.id).copied()), rot) {
+                // Evaluated source shapes were retessellated by the authoring override.
+            } else if def.is_cubic_bezier && def.live_dx.len() == 16 {
                 let gx: [f32; 16] = def.live_dx.as_slice().try_into().unwrap();
                 let gy: [f32; 16] = def.live_dy.as_slice().try_into().unwrap();
                 for k in 0..16 {
@@ -428,7 +532,8 @@ impl Live2DDeformState {
             } else {
                 (eval_params, &kin)
             };
-            let suppress_arm_ffd = self.arm_pose.is_alt_part(idx)
+            let suppress_arm_ffd = hybrid_25d
+                || self.arm_pose.is_alt_part(idx)
                 || self.shared_skin_cache.part_suppresses_arm_ffd.get(idx).copied().unwrap_or(false);
             let arm_frame = self.shared_skin_cache.part_arm_roots.get(idx).copied().flatten()
                 .and_then(|root| self.last_anchor_frames.arms.get(root).copied());
@@ -444,7 +549,36 @@ impl Live2DDeformState {
                 suppress_arm_ffd,
                 arm_frame,
                 self.shared_skin_cache.part_shoulder_attachments.get(idx).copied().flatten(),
+                self.shared_skin_cache.part_defer_body_shift.get(idx).copied().unwrap_or(false),
             );
+            if let Some(leaf) = resolved_tree
+                .as_ref()
+                .and_then(|rt| rt.for_part(&self.parts[idx].meta.id))
+            {
+                let strength = if leaf.head25d_enabled {
+                    leaf.warp_strength
+                } else {
+                    0.0
+                };
+                if (strength - 1.0).abs() > 1e-3 {
+                    let part = &mut self.parts[idx];
+                    for (d, &b) in part
+                        .deformed_positions
+                        .iter_mut()
+                        .zip(part.base_positions.iter())
+                    {
+                        *d = b + (*d - b) * strength;
+                    }
+                }
+                // Legacy-compatible bind-space vertex keys still precede shared skinning.
+                for (&vertex, delta) in &leaf.animation.bind_offsets {
+                    let offset = vertex as usize * 2;
+                    let part = &mut self.parts[idx];
+                    if let Some(p) = part.deformed_positions.get_mut(offset..offset + 2) {
+                        p[0] += delta[0]; p[1] += delta[1];
+                    }
+                }
+            }
         }
 
         if kin.contour.is_some() {
@@ -496,7 +630,12 @@ impl Live2DDeformState {
             if !part.meta.visible || part.live_opacity <= 0.004 {
                 continue;
             }
-            let clip_by = if part.role == PartRole::MouthTongueOut {
+            let leaf = resolved_tree.as_ref().and_then(|r|r.for_part(&part.meta.id));
+            let invert = leaf.map_or(part.meta.clip_invert, |l|l.clip_invert);
+            let mask_only = leaf.map_or(part.meta.mask_only, |l|l.mask_only);
+            let clip_by = if let Some(l) = leaf {
+                l.clip_by.as_ref().and_then(|id| self.parts.iter().position(|p| &p.meta.id == id))
+            } else if part.role == PartRole::MouthTongueOut {
                 None
             } else {
                 part.clip_by_index
@@ -504,7 +643,7 @@ impl Live2DDeformState {
             if let Some(m_idx) = clip_by {
                 let m = &self.parts[m_idx];
                 if !m.meta.visible || m.live_opacity <= 0.01 {
-                    if !part.meta.clip_invert {
+                    if !invert {
                         continue;
                     }
                 }
@@ -518,9 +657,10 @@ impl Live2DDeformState {
                 clip_by_index: clip_by.filter(|&mi| {
                     self.parts[mi].meta.visible && self.parts[mi].live_opacity > 0.01
                 }),
-                clip_invert: part.meta.clip_invert,
+                clip_invert: invert,
                 blend: part.meta.blend,
                 opacity: part.live_opacity,
+                color: resolved_tree.as_ref().and_then(|r|r.for_part(&part.meta.id)).map_or(Default::default(),|l|l.color),
                 led_glow: part.live_led_glow,
                 cheek_blush: part.live_cheek_blush,
                 sparkle_boost: part.live_sparkle_boost,
@@ -533,20 +673,42 @@ impl Live2DDeformState {
                 hand3d_replace: classify_hand_part(&part.meta.id).is_some(),
                 arm_shadow_role: 0,
             };
-            if part.meta.mask_only {
+            if mask_only {
                 out.mask_sources.push(item);
             } else {
                 out.draw_items.push(item);
             }
         }
 
-        self.layers.sort(&mut out.draw_items);
-        if self.layers.is_dynamic() {
+        if let Some(rt) = &resolved_tree {
+            out.draw_items.sort_by(|a, b| {
+                let ka = rt
+                    .for_part(&self.parts[a.part_index].meta.id)
+                    .map_or((self.parts[a.part_index].meta.z_index, a.part_index), |l| {
+                        (l.effective_z, l.node_id)
+                    });
+                let kb = rt
+                    .for_part(&self.parts[b.part_index].meta.id)
+                    .map_or((self.parts[b.part_index].meta.z_index, b.part_index), |l| {
+                        (l.effective_z, l.node_id)
+                    });
+                ka.0.total_cmp(&kb.0).then_with(|| ka.1.cmp(&kb.1))
+            });
             let last = out.draw_items.iter().rposition(|item| {
                 self.fringe_indices.contains(&item.part_index) && item.opacity > 0.02
             });
-            for (i,item) in out.draw_items.iter_mut().enumerate() {
+            for (i, item) in out.draw_items.iter_mut().enumerate() {
                 item.is_fringe_last = last == Some(i);
+            }
+        } else {
+            self.layers.sort(&mut out.draw_items);
+            if self.layers.is_dynamic() {
+                let last = out.draw_items.iter().rposition(|item| {
+                    self.fringe_indices.contains(&item.part_index) && item.opacity > 0.02
+                });
+                for (i, item) in out.draw_items.iter_mut().enumerate() {
+                    item.is_fringe_last = last == Some(i);
+                }
             }
         }
         out.fringe_indices.clear();

@@ -60,6 +60,49 @@ fn union_rect(a: Option<PartBounds>, b: PartBounds) -> Option<PartBounds> {
     })
 }
 
+/// Use the proximal leg piece (not a shoe, skirt or downstream shin piece).
+/// A valid upper-leg pivot carries more anatomical information than its rectangle.
+fn upper_leg_anchor(parts: &[PartMeta], center: f32, left: bool) -> Option<Point> {
+    parts
+        .iter()
+        .filter_map(|p| {
+            let r = resolve_role(
+                &p.id,
+                &p.group,
+                p.role.as_deref(),
+                p.side.as_deref(),
+                p.role_as.as_deref(),
+            );
+            let b = p.bounds;
+            let cx = b.x + b.w * 0.5;
+            let side = if r.side != 0 {
+                r.side > 0
+            } else {
+                cx >= center
+            };
+            if !is_leg_part(p, r.role)
+                || is_foot_part(&p.id)
+                || side != left
+                || b.w <= 0.0
+                || b.h <= 0.0
+            {
+                return None;
+            }
+            let pivot = p.pivot;
+            let point = if valid_point(pivot)
+                && (b.x..=b.x + b.w).contains(&pivot[0])
+                && (b.y..=b.y + b.h * 0.28).contains(&pivot[1])
+            {
+                pivot
+            } else {
+                [cx, b.y + b.h * 0.07]
+            };
+            Some((b.y, point))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, p)| p)
+}
+
 fn push_leg_bone(
     rig: &mut SkeletonRig,
     name: String,
@@ -92,6 +135,20 @@ pub fn ensure_leg_bones(rig: &mut SkeletonRig, parts: &[PartMeta]) {
     let Some(root) = super::find_body_root(rig) else {
         return;
     };
+    // The skirt top is the waist, not the hip. Locate the anatomical pelvis
+    // from upper-leg artwork pivots before building the leg branches.
+    let hips: Vec<Point> = [true, false]
+        .into_iter()
+        .filter_map(|left| upper_leg_anchor(parts, rig.bones[root].head[0], left))
+        .collect();
+    if hips.len() == 2 {
+        let pelvis = mul(add(hips[0], hips[1]), 0.5);
+        let old = rig.bones[root].head;
+        // Only correct a root above the actual hip region; retain close authored roots.
+        if pelvis[1] > old[1] + length(sub(old, rig.bones[root].tail)) * 0.35 {
+            rig.bones[root].head = pelvis;
+        }
+    }
     let root_head = rig.bones[root].head;
     let root_tail = rig.bones[root].tail;
     let torso_span = length(sub(root_head, root_tail)).max(40.0);
@@ -142,7 +199,8 @@ pub fn ensure_leg_bones(rig: &mut SkeletonRig, parts: &[PartMeta]) {
             continue;
         };
         let foot_bottom = (lb.y + lb.h - 10.0).min(max_y - 4.0);
-        let hip_y = (root_head[1] + torso_span * 0.24).min(lb.y + lb.h * 0.12);
+        let hip_anchor = upper_leg_anchor(parts, root_head[0], is_left);
+        let hip_y = hip_anchor.map_or(lb.y + lb.h * 0.06, |p| p[1]);
         let span = foot_bottom - hip_y;
         if span < 90.0 {
             continue;
@@ -151,15 +209,20 @@ pub fn ensure_leg_bones(rig: &mut SkeletonRig, parts: &[PartMeta]) {
         let sign = if is_left { 1.0f32 } else { -1.0f32 };
         let leg_cx = lb.x + lb.w * 0.5;
         let min_hip_offset = (torso_span * 0.26).clamp(24.0, 95.0);
-        let hip_x = if (leg_cx - root_head[0]) * sign < min_hip_offset {
-            root_head[0] + sign * min_hip_offset
-        } else {
-            leg_cx
-        };
+        let hip_x = hip_anchor.map_or_else(
+            || {
+                if (leg_cx - root_head[0]) * sign < min_hip_offset {
+                    root_head[0] + sign * min_hip_offset
+                } else {
+                    leg_cx
+                }
+            },
+            |p| p[0],
+        );
 
         let (ankle_x, ankle_y) = if let Some(fb) = foot_bounds {
             let ax = fb.x + fb.w * 0.5;
-            let ay = (fb.y + fb.h * 0.55).clamp(hip_y + span * 0.68, foot_bottom - 24.0);
+            let ay = (fb.y + fb.h * 0.55).clamp(hip_y + span * 0.65, hip_y + span * 0.93);
             (ax, ay)
         } else {
             (leg_cx, hip_y + span * 0.88)
@@ -177,16 +240,31 @@ pub fn ensure_leg_bones(rig: &mut SkeletonRig, parts: &[PartMeta]) {
         }
 
         let prefix = if is_left { "左" } else { "右" };
-        let Some(thigh) = push_leg_bone(rig, format!("{prefix}大腿"), root, hip, knee, 0.85, bone_r)
+        let Some(thigh) =
+            push_leg_bone(rig, format!("{prefix}大腿"), root, hip, knee, 0.85, bone_r)
         else {
             continue;
         };
-        let Some(shin) =
-            push_leg_bone(rig, format!("{prefix}小腿"), thigh, knee, ankle, 1.10, bone_r * 0.9)
-        else {
+        let Some(shin) = push_leg_bone(
+            rig,
+            format!("{prefix}小腿"),
+            thigh,
+            knee,
+            ankle,
+            1.10,
+            bone_r * 0.9,
+        ) else {
             continue;
         };
-        let foot = push_leg_bone(rig, format!("{prefix}脚"), shin, ankle, toe, 0.55, bone_r * 0.8);
+        let foot = push_leg_bone(
+            rig,
+            format!("{prefix}脚"),
+            shin,
+            ankle,
+            toe,
+            0.55,
+            bone_r * 0.8,
+        );
 
         let mut chain = vec![thigh, shin];
         if let Some(f) = foot {

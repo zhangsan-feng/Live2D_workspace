@@ -56,6 +56,9 @@ pub enum SkeletonEdit {
         driver: Option<BoneParamDriver>,
     },
     SetSuppressPhysics3(bool),
+    SetEvaluationMode(EvaluationMode),
+    SetEvaluation(Sp2dEvaluation),
+    SetVertexSkin { layer: String, vertices: Option<MeshVertexSkin> },
     Bind {
         layer: String,
         bone: usize,
@@ -103,6 +106,7 @@ impl SkeletonEdit {
             | Self::Unbind { layer }
             | Self::AutoWeight { layer, .. }
             | Self::Paint { layer, .. } => Some(layer),
+            Self::SetVertexSkin { layer, .. } => Some(layer),
             _ => None,
         }
     }
@@ -115,6 +119,7 @@ impl SkeletonEdit {
             | Self::Unbind { layer }
             | Self::AutoWeight { layer, .. }
             | Self::Paint { layer, .. } => vec![layer.as_str()],
+            Self::SetVertexSkin { layer, .. } => vec![layer.as_str()],
             Self::BatchBind { layers, .. } => layers.iter().map(|(id, _)| id.as_str()).collect(),
             Self::BatchUnbind { layers } => layers.iter().map(|id| id.as_str()).collect(),
             Self::ReplaceRig(rig) => rig.layers.keys().map(|id| id.as_str()).collect(),
@@ -183,6 +188,7 @@ pub fn edit_skeleton(rig: &mut SkeletonRig, edit: SkeletonEdit) -> Result<(), St
                 return Err("Only leaf bones can be removed".into());
             }
             rig.bones.remove(id);
+            rig.evaluation.constraints.retain_mut(|c| c.remove_bone(id));
             for b in &mut rig.bones {
                 if let Some(p) = &mut b.parent {
                     if *p > id {
@@ -191,6 +197,7 @@ pub fn edit_skeleton(rig: &mut SkeletonRig, edit: SkeletonEdit) -> Result<(), St
                 }
             }
             for layer in rig.layers.values_mut() {
+                if let Some(vertices) = &mut layer.vertices { vertices.remove_bone(id); }
                 for point in &mut layer.points {
                     for w in point {
                         if w.bone == id {
@@ -271,6 +278,16 @@ pub fn edit_skeleton(rig: &mut SkeletonRig, edit: SkeletonEdit) -> Result<(), St
         }
         SetSuppressPhysics3(enabled) => {
             rig.suppress_overlapping_physics3 = enabled;
+        }
+        SetEvaluationMode(mode) => rig.evaluation.mode = mode,
+        SetEvaluation(evaluation) => {
+            if !evaluation.valid(rig.bones.len()) { return Err("Invalid SP2D evaluation graph".into()); }
+            rig.evaluation = evaluation;
+        }
+        SetVertexSkin { layer, vertices } => {
+            if vertices.as_ref().is_some_and(|v| !v.valid(rig.bones.len())) { return Err("Invalid mesh vertex skin".into()); }
+            let skin = rig.layers.get_mut(&layer).ok_or("Bind the layer before editing exact vertex skin")?;
+            skin.vertices = vertices;
         }
         Bind { layer, bone } => {
             if bone >= rig.bones.len() {
@@ -361,6 +378,7 @@ pub fn edit_skeleton(rig: &mut SkeletonRig, edit: SkeletonEdit) -> Result<(), St
                 .layers
                 .get_mut(&layer)
                 .ok_or("Bind layer before painting")?;
+            if skin.vertices.is_some() { return Err("Remove exact vertex binding before UV painting".into()); }
             paint(skin, bone, &stroke, radius, strength);
         }
         SetIk(target) => {

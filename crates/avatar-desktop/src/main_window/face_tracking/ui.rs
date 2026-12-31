@@ -1,7 +1,7 @@
 //! External pose tracking controls and broadcast backdrop hosted in the 2D right dock.
 use crate::{
     core::AppController,
-    main_window::{WorkbenchSignals, live2d_inspector::l2d_card, widgets::*},
+    main_window::{WorkbenchSignals, live2d_inspector::{l2d_card, l2d_pill_button}, widgets::*},
 };
 use avatar_core::{BackgroundMode, Live2DTrackingMode};
 use nsh_core::prelude::*;
@@ -12,6 +12,7 @@ pub(in crate::main_window) fn tracking_tab(
 ) -> impl IntoElement {
     let ctrl = controller.clone();
     let obs_ctrl = controller.clone();
+    let system_ctrl = controller.clone();
     let settings_ctrl = controller;
 
     view()
@@ -89,6 +90,19 @@ pub(in crate::main_window) fn tracking_tab(
                 ),
         )
         .child(l2d_card("跟踪参数与校准").child(super::settings::settings(settings_ctrl, ui)))
+        .child(l2d_card("系统输入").child(l2d_pill_button(
+            || SharedString::from("键鼠输入跟随"),
+            move || ui.live2d_mode.get() == Live2DTrackingMode::SystemInput,
+            move || {
+                let next = if ui.live2d_mode.get() == Live2DTrackingMode::SystemInput {
+                    Live2DTrackingMode::NaturalStand
+                } else {
+                    Live2DTrackingMode::SystemInput
+                };
+                system_ctrl.set_live2d_tracking_mode(next);
+                ui.live2d_mode.set(next);
+            },
+        )))
         .child(obs_transparent_card(obs_ctrl, ui))
 }
 

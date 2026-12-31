@@ -9,6 +9,7 @@ use avatar_pipeline::{AppController, BoneEdit, SkeletonEditorSnapshot};
 use nsh_core::prelude::*;
 use std::sync::Arc;
 mod shared_tree;
+pub(in crate::main_window) use shared_tree::node_weight_panel;
 pub(crate) use shared_tree::{
     bone_canvas::BoneDisplayFilter, overlay as skeleton_viewport_overlay,
     EditMode as SkeletonEditMode, LayerFilter as SkeletonLayerFilter,
@@ -23,6 +24,7 @@ pub(crate) struct SkeletonUiSignals {
     pub layer: Signal<usize>,
     pub layer_filter: Signal<SkeletonLayerFilter>,
     pub bone_filter: Signal<BoneDisplayFilter>,
+    pub bind_artwork: Signal<bool>,
     pub collider: Signal<usize>,
     pub mode: Signal<SkeletonEditMode>,
     pub busy: Signal<bool>,
@@ -40,7 +42,8 @@ impl SkeletonUiSignals {
             selected: signal(0),
             layer: signal(0),
             layer_filter: signal(SkeletonLayerFilter::All),
-            bone_filter: signal(BoneDisplayFilter::All),
+            bone_filter: signal(BoneDisplayFilter::Body),
+            bind_artwork: signal(true),
             collider: signal(0),
             mode: signal(SkeletonEditMode::Select),
             busy: signal(false),
@@ -275,7 +278,6 @@ fn legacy_tab(controller: AppController, ui: WorkbenchSignals) -> impl IntoEleme
             if let Some(b) = rig.get(&entry.id) {
                 elements.push(chain_editor(&target, b, bone, joint).into_element());
                 elements.push(weight_editor(&target, b, bone, subtract).into_element());
-                elements.push(physics_editor(&target, b).into_element());
             } else {
                 elements.push(
                     target
@@ -542,43 +544,4 @@ fn step_row(t: &EditTarget, label: String, dec: BoneEdit, inc: BoneEdit) -> View
                 .child(t.button("−", dec))
                 .child(t.button("+", inc)),
         )
-}
-
-fn physics_editor(t: &EditTarget, b: &BoneBinding) -> View {
-    let values = [b.stiffness, b.damping, b.wind, b.gravity, b.limit];
-    let command = |v: [f32; 5]| BoneEdit::Physics {
-        stiffness: v[0],
-        damping: v[1],
-        wind: v[2],
-        gravity: v[3],
-        limit: v[4],
-    };
-    let mut card = l2d_card("动态骨骼物理").child(t.button(
-        if b.dynamic {
-            "动态: 开"
-        } else {
-            "动态: 关"
-        },
-        BoneEdit::Dynamic(!b.dynamic),
-    ));
-    // Keep the serialized wind field unchanged for older rigs, but ambient
-    // wind is disabled and no longer an editable simulation control.
-    for (i, name, step, min, max) in [
-        (0, "刚度", 2.0, 1.0, 80.0),
-        (1, "阻尼", 0.5, 1.0, 20.0),
-        (3, "重力", 1.0, 0.0, 30.0),
-        (4, "角度限制(rad)", 0.05, 0.05, 1.5),
-    ] {
-        let mut lo = values;
-        let mut hi = values;
-        lo[i] = (lo[i] - step).max(min);
-        hi[i] = (hi[i] + step).min(max);
-        card = card.child(step_row(
-            t,
-            format!("{name} {:.2}", values[i]),
-            command(lo),
-            command(hi),
-        ));
-    }
-    card
 }

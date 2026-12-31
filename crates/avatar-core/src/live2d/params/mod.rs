@@ -1,6 +1,8 @@
 //! Canonical Live2D parameters and presets.
 
 mod core;
+mod natural_stand;
+pub use natural_stand::NaturalStandMotion;
 mod hand;
 pub use hand::map_vtube_hand;
 pub(crate) use hand::CURL_IDS;

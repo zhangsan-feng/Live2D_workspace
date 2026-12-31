@@ -45,7 +45,7 @@ impl FramePacing {
         } else if now.saturating_duration_since(self.last_motion) < Duration::from_millis(1200) {
             Some(ACTIVE_FRAME_INTERVAL)
         } else if activity.idle_effects {
-            Some(Duration::from_millis(33))
+            Some(ACTIVE_FRAME_INTERVAL)
         } else {
             None
         }

@@ -9,7 +9,8 @@ mod studio;
 pub use studio::studio_motion_clips;
 use compiled::CompiledClip;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MotionEase {
     Linear,
     Step,
@@ -35,11 +36,13 @@ impl MotionEase {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MotionKeyframe {
     pub t: f32,
     pub v: f32,
+    #[serde(default)]
     pub ease: MotionEase,
+    #[serde(default)]
     pub bezier: Option<[f32; 4]>,
 }
 
@@ -257,7 +260,23 @@ impl Live2DMotionPlayer {
     }
 
     pub fn set_playing(&mut self, playing: bool) {
+        if playing && !self.playing && self.time_sec >= self.active_clip().duration {
+            self.time_sec = 0.0;
+        }
         self.playing = playing;
+    }
+
+    /// Explicit editing seek: clear crossfade, sample authored pose at the requested time.
+    pub fn seek(&mut self, time: f32) {
+        if time.is_finite() {
+            self.time_sec = time.clamp(0.0, self.active_clip().duration.max(0.0));
+            self.blend_from = None;
+            self.blend_elapsed = 0.0;
+            self.fading_eyes = [false; 2];
+        }
+    }
+    pub fn set_loop_override(&mut self, looping: Option<bool>) {
+        self.loop_override = looping;
     }
 
     pub fn speed(&self) -> f32 {
@@ -343,7 +362,7 @@ impl Live2DMotionPlayer {
             }
         }
 
-        let t = if looping {
+        let t = if looping && self.playing {
             self.time_sec.rem_euclid(duration)
         } else {
             self.time_sec.clamp(0.0, duration)

@@ -1,6 +1,7 @@
 //! Live2D `rig.json` parser, parallel PNG texture loader, and local character pack discovery.
 
 mod artwork;
+mod bind_preview;
 mod head_turn;
 mod strand;
 pub mod decontaminate;
@@ -15,6 +16,7 @@ pub mod parser;
 
 use std::fmt;
 
+pub use bind_preview::{RigBindPreview, build_bind_preview};
 pub use library::{
     application_models_dir, live2d_library_dir, portable_live2d_reference, resolve_live2d_reference,
 };

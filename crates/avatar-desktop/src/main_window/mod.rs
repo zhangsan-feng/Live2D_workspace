@@ -13,6 +13,7 @@ mod live2d_overlay;
 mod live2d_parameters;
 mod live2d_sidebar;
 mod live2d_switch;
+mod live2d_timeline;
 mod session;
 mod stage;
 mod title_bar;
@@ -81,6 +82,17 @@ pub struct WorkbenchSignals {
     pub(crate) obs_open: Signal<bool>,
     pub(crate) obs_channel: Signal<ObsChannelState>,
     pub live2d_library_open: Signal<bool>,
+    pub layer_selected_node: Signal<usize>,
+    pub(crate) layer_tab: Signal<live2d_layers_tab::LayerSubTab>,
+    pub(crate) layer_multi_selected: Signal<std::collections::BTreeSet<usize>>,
+    pub(crate) layer_multi_mode: Signal<bool>,
+    pub(crate) layer_drag_node: Signal<Option<usize>>,
+    pub(crate) layer_show_archive: Signal<bool>,
+    pub(crate) layer_expanded_nodes: Signal<std::collections::BTreeSet<usize>>,
+    pub(crate) layer_open_features:
+        Signal<std::collections::BTreeSet<live2d_layers_tab::LayerFeature>>,
+    pub mesh_keyform_mode: Signal<bool>,
+    pub warp_selection: Signal<String>,
     pub live2d_inspector_tab: Signal<live2d_inspector::Live2DInspectorTab>,
     pub l2d_dock: live2d_dock::Live2DDockSignals,
     pub live2d_camera_preset: Signal<Live2DCameraPreset>,
@@ -92,6 +104,7 @@ pub struct WorkbenchSignals {
     pub physics_revision: Signal<u32>,
     pub tracking_settings: Signal<avatar_core::input::TrackingSettings>,
     pub live2d_mode: Signal<Live2DTrackingMode>,
+    pub natural_stand_strength: Signal<f32>,
     pub pose_active: Signal<bool>,
     pub live2d_wireframe: Signal<bool>,
     pub live2d_head9axis: Signal<bool>,
@@ -99,6 +112,10 @@ pub struct WorkbenchSignals {
     pub live2d_breath: Signal<bool>,
     pub live2d_autoblink: Signal<bool>,
     pub motion_clock: Signal<[f32; 2]>,
+    pub(crate) motion_timeline: Signal<avatar_pipeline::core::motion_timeline::MotionTimeline>,
+    pub(crate) timeline_source: Signal<live2d_timeline::Source>,
+    pub(crate) node_duration: Signal<f32>,
+    pub node_animation_clock: Signal<avatar_core::live2d::layer_tree::NodeAnimationPlayback>,
     pub live2d_motion_idx: Signal<usize>,
     pub live2d_motion_playing: Signal<bool>,
     pub live2d_motion_speed: Signal<f32>,
@@ -146,6 +163,18 @@ impl WorkbenchSignals {
             obs_open: signal(false),
             obs_channel: signal(ObsChannelState::default()),
             live2d_library_open: signal(false),
+            layer_selected_node: signal(0),
+            layer_tab: signal(Default::default()),
+            layer_multi_selected: signal(std::collections::BTreeSet::new()),
+            layer_multi_mode: signal(false),
+            layer_drag_node: signal(None),
+            layer_show_archive: signal(false),
+            layer_expanded_nodes: signal(std::collections::BTreeSet::from([0])),
+            layer_open_features: signal(std::collections::BTreeSet::from([
+                live2d_layers_tab::LayerFeature::General,
+            ])),
+            mesh_keyform_mode: signal(false),
+            warp_selection: signal(String::new()),
             live2d_inspector_tab: signal(live2d_inspector::Live2DInspectorTab::default()),
             l2d_dock: live2d_dock::Live2DDockSignals::new(),
             live2d_camera_preset: signal(Live2DCameraPreset::FullBody),
@@ -156,7 +185,8 @@ impl WorkbenchSignals {
             live2d_param_rev: signal(0),
             physics_revision: signal(0),
             tracking_settings: signal(Default::default()),
-            live2d_mode: signal(Live2DTrackingMode::Cursor),
+            live2d_mode: signal(Live2DTrackingMode::default()),
+            natural_stand_strength: signal(1.0),
             pose_active: signal(false),
             live2d_wireframe: signal(false),
             live2d_head9axis: signal(true),
@@ -164,6 +194,10 @@ impl WorkbenchSignals {
             live2d_breath: signal(true),
             live2d_autoblink: signal(true),
             motion_clock: signal([0.; 2]),
+            motion_timeline: signal(Default::default()),
+            timeline_source: signal(Default::default()),
+            node_duration: signal(0.0),
+            node_animation_clock: signal(Default::default()),
             live2d_motion_idx: signal(0),
             live2d_motion_playing: signal(true),
             live2d_motion_speed: signal(1.0),
@@ -232,11 +266,7 @@ impl WorkbenchSignals {
         next
     }
 
-    pub(crate) fn set_pet_output_source(
-        self,
-        controller: &AppController,
-        source: PetOutputSource,
-    ) {
+    pub(crate) fn set_pet_output_source(self, controller: &AppController, source: PetOutputSource) {
         controller.set_pet_output_source(source);
         self.pet_output_source.set(source);
     }
@@ -360,19 +390,19 @@ fn build_workbench() -> impl IntoElement {
     let shortcut = controller.clone();
     nsh_core::element::on_key("mod+z", move |_| {
         if !ui.is_3d() {
-            shortcut.undo_parameter_edit();
+            live2d_layers_tab::move_history(&shortcut, ui, false);
         }
     });
     let shortcut = controller.clone();
     nsh_core::element::on_key("mod+shift+z", move |_| {
         if !ui.is_3d() {
-            shortcut.redo_parameter_edit();
+            live2d_layers_tab::move_history(&shortcut, ui, true);
         }
     });
     let shortcut = controller.clone();
     nsh_core::element::on_key("mod+y", move |_| {
         if !ui.is_3d() {
-            shortcut.redo_parameter_edit();
+            live2d_layers_tab::move_history(&shortcut, ui, true);
         }
     });
     events::subscribe(&controller, ui);
@@ -401,10 +431,9 @@ fn build_workbench() -> impl IntoElement {
 
     // Refresh visible parameter readouts from the evaluated animation state.
     let _param_timer = set_interval(Duration::from_millis(160), move || {
-        if !ui.is_3d()
-            && !ui.pet_owns_2d()
-            && ui.live2d_inspector_tab.get() == live2d_inspector::Live2DInspectorTab::Params
-            && ui.live2d_mode.get() != Live2DTrackingMode::Manual
+        if !ui.pet_owns_2d()
+            && live2d_layers_tab::editor_visible(ui)
+            && !ui.live2d_mode.get().is_manual_pose()
             && ui.live2d_fps.get() > 0
         {
             ui.live2d_param_rev.update(|n| *n = n.wrapping_add(1));
@@ -422,13 +451,29 @@ fn build_workbench() -> impl IntoElement {
     // Sample the dedicated playback clock only while playing; no per-frame bus traffic.
     let timeline_clock = controller.clone();
     let _timeline_timer = set_interval(Duration::from_millis(50), move || {
-        if !ui.is_3d() && ui.show_work_menu.get()
-            && ui.live2d_inspector_tab.get() == live2d_inspector::Live2DInspectorTab::Motion
-            && ui.live2d_mode.get() == avatar_core::Live2DTrackingMode::Demo
-            && let Some(clock) = timeline_clock.live2d_motion_clock()
-            && ui.motion_clock.get() != clock
-        {
-            ui.motion_clock.set(clock);
+        if !ui.is_3d() {
+            if let Some((clock, duration)) = timeline_clock.node_animation_timeline() {
+                if ui.node_animation_clock.get() != clock {
+                    ui.node_animation_clock.set(clock);
+                }
+                if ui.node_duration.get() != duration {
+                    ui.node_duration.set(duration);
+                }
+            }
+            if let Some(state) = timeline_clock.live2d_motion_timeline() {
+                if ui.motion_timeline.get() != state {
+                    ui.motion_timeline.set(state);
+                }
+                let clock = [state.time, state.duration];
+                if ui.motion_clock.get() != clock {
+                    ui.motion_clock.set(clock);
+                }
+                if ui.live2d_mode.get() == Live2DTrackingMode::Demo
+                    && ui.live2d_motion_playing.get() != state.playing
+                {
+                    ui.live2d_motion_playing.set(state.playing);
+                }
+            }
         }
         if ui.is_3d() && ui.w3d.timeline.get().playing {
             let state = timeline_clock.timeline_3d();
@@ -443,9 +488,11 @@ fn build_workbench() -> impl IntoElement {
     let pointer_ctrl = controller.clone();
     let leave_ctrl = controller.clone();
     let inspector_ctrl = controller.clone();
+    let layer_editor_ctrl = controller.clone();
     let menu_ctrl = controller.clone();
     let header_3d_ctrl = controller.clone();
     let timeline_ctrl = controller.clone();
+    let timeline_2d_ctrl = controller.clone();
     let status_3d_ctrl = controller.clone();
 
     view()
@@ -496,7 +543,10 @@ fn build_workbench() -> impl IntoElement {
                     } else {
                         match ui.l2d_dock.active_resize.get() {
                             Some(live2d_dock::Live2DResizeSplitter::RightDock) => Cursor::ColResize,
-                            Some(live2d_dock::Live2DResizeSplitter::Library) => Cursor::RowResize,
+                            Some(
+                                live2d_dock::Live2DResizeSplitter::Library
+                                | live2d_dock::Live2DResizeSplitter::Timeline,
+                            ) => Cursor::RowResize,
                             None => Cursor::Auto,
                         }
                     }
@@ -562,11 +612,7 @@ fn build_workbench() -> impl IntoElement {
                                 .min_w(px(0.0))
                                 .min_h(px(0.0))
                                 .rounded(move || {
-                                    px(if ui.is_3d() {
-                                        widgets::B3D_RADIUS
-                                    } else {
-                                        8.0
-                                    })
+                                    px(if ui.is_3d() { widgets::B3D_RADIUS } else { 8.0 })
                                 })
                                 .border(px(1.0))
                                 .border_color(move || {
@@ -590,6 +636,19 @@ fn build_workbench() -> impl IntoElement {
                                 )),
                         )
                         .child(when(
+                            move || !ui.is_3d(),
+                            move || {
+                                live2d_dock::horizontal_splitter(
+                                    ui,
+                                    live2d_dock::Live2DResizeSplitter::Timeline,
+                                )
+                            },
+                        ))
+                        .child(when(
+                            move || !ui.is_3d(),
+                            move || live2d_timeline::panel(timeline_2d_ctrl.clone(), ui),
+                        ))
+                        .child(when(
                             move || ui.is_3d() && ui.w3d.timeline_open.get(),
                             move || {
                                 workspace_3d::horizontal_splitter(
@@ -603,6 +662,10 @@ fn build_workbench() -> impl IntoElement {
                             move || workspace_3d::timeline_panel(timeline_ctrl.clone(), ui),
                         )),
                 )
+                .child(when(
+                    move || live2d_layers_tab::editor_visible(ui),
+                    move || live2d_layers_tab::editor_panel(layer_editor_ctrl.clone(), ui),
+                ))
                 .child(when(
                     move || !ui.is_3d() && ui.show_work_menu.get(),
                     move || live2d_dock::vertical_splitter(ui),

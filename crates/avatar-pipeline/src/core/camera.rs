@@ -87,7 +87,7 @@ impl AppController {
                 guard.params.head_angle_y = 0.0;
                 guard.params.head_angle_z = 0.0;
                 guard.params.mouth_open_y = 0.12;
-                self.clear_parameter_history();
+                let before = super::edit_history::AuthoringState::capture(&guard);
                 guard.live2d.manual_params = avatar_core::Live2DParams::default();
                 guard.live2d.active_expression = "default".to_owned();
                 guard.live2d.active_vowel = None;
@@ -95,6 +95,9 @@ impl AppController {
                 guard.live2d.hand_gesture_l = None;
                 guard.live2d.hand_gesture_r = None;
                 guard.hidden_layers.clear();
+                let tree = guard.live2d.layer_tree.clone();
+                tree.initialize_parameters(&mut guard.live2d.manual_params);
+                self.record_authoring_edit(before, &guard, None);
             }
         }
         self.publish_events(&[

@@ -47,6 +47,7 @@ pub fn auto_skin_for_bones(
     if bones.is_empty() {
         return LayerSkin {
             points: vec![WeightPoint::default(); PAINT_GRID * PAINT_GRID],
+            vertices: None,
         };
     }
     if bones.len() == 1 {
@@ -113,5 +114,5 @@ pub fn auto_skin_for_bones(
         }
     }
 
-    LayerSkin { points }
+    LayerSkin { points, vertices: None }
 }

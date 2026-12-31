@@ -83,6 +83,7 @@ pub(super) fn subscribe(controller: &AppController, ui: WorkbenchSignals) {
     });
     listen(controller, Tracking, move |c| {
         ui.live2d_mode.set(c.tracking_mode());
+        ui.natural_stand_strength.set(c.natural_stand_strength());
         ui.tracking_settings.set(c.tracking_settings());
     });
     listen(controller, PoseActivity, move |c| {
@@ -187,6 +188,20 @@ pub(super) fn subscribe(controller: &AppController, ui: WorkbenchSignals) {
                 ui.live2d_status.set(SharedString::from(name));
             }
         }
+        ui.layer_selected_node.set(0);
+        ui.layer_expanded_nodes
+            .set(std::collections::BTreeSet::from([0]));
+        ui.layer_multi_selected
+            .set(std::collections::BTreeSet::new());
+        ui.layer_multi_mode.set(false);
+        ui.layer_drag_node.set(None);
+        ui.layer_show_archive.set(false);
+        ui.layer_open_features
+            .set(std::collections::BTreeSet::from([
+                super::live2d_layers_tab::LayerFeature::General,
+            ]));
+        ui.mesh_keyform_mode.set(false);
+        ui.warp_selection.set(String::new());
         ui.live2d_revision.update(|n| *n = n.wrapping_add(1));
     });
 }

@@ -24,6 +24,7 @@ pub struct Live2DPreferences {
     pub zoom: f32,
     pub offset: [f32; 2],
     pub tracking_mode: Live2DTrackingMode,
+    pub natural_stand: avatar_core::live2d::params::NaturalStandMotion,
     pub tracking_settings: avatar_core::input::TrackingSettings,
     pub manual_params: Live2DParams,
     pub physics: Live2DPhysicsConfig,
@@ -53,6 +54,7 @@ impl Live2DPreferences {
             zoom: scene.zoom,
             offset: scene.offset,
             tracking_mode: l.tracking_mode,
+            natural_stand: l.natural_stand.clone(),
             tracking_settings: l.tracking_settings,
             manual_params: l.manual_params.clone(),
             physics: l.physics.clone(),
@@ -76,6 +78,11 @@ impl Live2DPreferences {
         scene.hidden_layers = self.hidden_layers.clone();
         let l = &mut scene.live2d;
         l.tracking_mode = self.tracking_mode;
+        l.natural_stand = self.natural_stand.clone();
+        l.natural_stand.strength =
+            avatar_core::live2d::params::NaturalStandMotion::validated_strength(
+                l.natural_stand.strength,
+            );
         l.tracking_settings = self.tracking_settings.validated();
         l.input.reset_tracking();
         l.manual_params = Live2DParams::default();
@@ -85,9 +92,12 @@ impl Live2DPreferences {
         l.params = l.manual_params.clone();
         l.physics = self.physics.clone();
         let defaults = Live2DPhysicsConfig::default();
-        l.physics.head_rebound = finite(l.physics.head_rebound, defaults.head_rebound).clamp(0., 1.);
-        l.physics.body_rebound = finite(l.physics.body_rebound, defaults.body_rebound).clamp(0., 1.);
-        l.physics.limb_rebound = finite(l.physics.limb_rebound, defaults.limb_rebound).clamp(0., 1.);
+        l.physics.head_rebound =
+            finite(l.physics.head_rebound, defaults.head_rebound).clamp(0., 1.);
+        l.physics.body_rebound =
+            finite(l.physics.body_rebound, defaults.body_rebound).clamp(0., 1.);
+        l.physics.limb_rebound =
+            finite(l.physics.limb_rebound, defaults.limb_rebound).clamp(0., 1.);
         l.active_expression = self.expression.clone();
         l.active_vowel = self.vowel.clone();
         l.active_motion_index = self.motion_index.min(motion_count.saturating_sub(1));
@@ -203,7 +213,7 @@ impl AppController {
             scene.auto_idle = saved.idle;
             scene.enable_physics = saved.physics_enabled;
             saved.live2d.apply(&mut scene, motion_count);
-            self.clear_parameter_history();
+            self.clear_edit_history();
             let c = saved.camera_3d;
             let mut camera = OrbitCamera::default();
             if c.target.iter().all(|v| v.is_finite()) {
@@ -224,7 +234,7 @@ impl AppController {
         let motion_count = self.live2d_meta().motions.len();
         if let Ok(mut scene) = self.scene.lock() {
             saved.apply(&mut scene, motion_count);
-            self.clear_parameter_history();
+            self.clear_edit_history();
         }
         self.publish_events(PipelineTopic::LIVE2D);
         self.wake_gpu();

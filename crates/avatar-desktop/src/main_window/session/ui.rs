@@ -18,6 +18,7 @@ use crate::{
 pub(in crate::main_window) fn sync_live2d_ui(ui: WorkbenchSignals, saved: &Live2DPreferences) {
     ui.live2d_zoom_pct.set((saved.zoom * 100.0).round() as i32);
     ui.live2d_mode.set(saved.tracking_mode);
+    ui.natural_stand_strength.set(avatar_core::live2d::params::NaturalStandMotion::validated_strength(saved.natural_stand.strength));
     ui.tracking_settings
         .set(saved.tracking_settings.validated());
     ui.live2d_wireframe.set(saved.wireframe);
@@ -49,7 +50,7 @@ fn apply_ui(ui: WorkbenchSignals, layout: &LayoutPreferences, scene: &ScenePrefe
     ui.page_3d.set(layout.page_3d);
     ui.live2d_bg_mode.set(layout.background_2d);
     ui.live2d_library_open.set(layout.library_open);
-    ui.live2d_inspector_tab.set(layout.inspector_tab);
+    ui.live2d_inspector_tab.set(layout.inspector_tab.unified());
     ui.live2d_camera_preset.set(layout.camera_preset);
     ui.light_angle_deg.set(layout.light_angle_deg);
     ui.live2d_show_textures.set(layout.show_textures);

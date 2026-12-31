@@ -65,22 +65,6 @@ pub(super) fn resolve_live_head(
     frame.transform(b.head)
 }
 
-/// Returns true when any leg bone (`左/右大腿`, `小腿`, `脚`) is actively posed by FK rotation or IK,
-/// so lower-body meshes switch from planted-feet hip shear to full leg-bone LBS skinning.
-pub(super) fn leg_bones_active(rig: &SkeletonRig) -> bool {
-    let any_fk = rig.bones.iter().any(|b| {
-        crate::live2d::skeleton2d::is_leg_bone_name(&b.name) && b.rotation.abs() > 1e-4
-    });
-    if any_fk {
-        return true;
-    }
-    rig.ik.iter().any(|ik| {
-        rig.bones
-            .get(ik.effector)
-            .is_some_and(|b| crate::live2d::skeleton2d::is_leg_bone_name(&b.name))
-    })
-}
-
 /// Applies hip/pelvis bone displacement smoothly to lower-body meshes (`leg_*`,
 /// `boot_*`, `shoe_*`): follows the hip bone 100% at/above `hip_y` while keeping
 /// the soles planted at `foot_y` so feet never skate or kick sideways off the floor.

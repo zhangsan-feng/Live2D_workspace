@@ -6,12 +6,30 @@ use super::{PARAM_DEFINITIONS, param_def, param_default};
 /// Active input tracking mode for the 2D Live2D stage.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum Live2DTrackingMode {
+    /// Autonomous natural body sway, independent of pointer input.
     #[default]
+    NaturalStand,
+    /// Authored pose with automatic animation/physics clocks stopped.
+    Still,
     Cursor,
     SystemInput,
     Pose,
     Demo,
     Manual,
+}
+
+impl Live2DTrackingMode {
+    pub fn is_manual_pose(self) -> bool {
+        matches!(self, Self::Manual | Self::Still)
+    }
+
+    pub fn natural_idle(self, configured: bool) -> bool {
+        match self {
+            Self::NaturalStand => true,
+            Self::Still => false,
+            _ => configured,
+        }
+    }
 }
 
 /// Tuning knobs for `Live2DPhysicsEngine`.
@@ -100,6 +118,10 @@ impl Default for Live2DParams {
 }
 
 impl Live2DParams {
+    pub fn get_optional(&self,id:&str)->Option<f32>{
+        self.values.get(id).copied().filter(|v|v.is_finite())
+    }
+
     pub fn get(&self, id: &str) -> f32 {
         self.values
             .get(id)
@@ -134,6 +156,8 @@ impl Live2DParams {
             self.values.insert(id.to_owned(), value);
         }
     }
+
+    pub fn remove(&mut self,id:&str){self.values.remove(id);}
 
     pub fn iter(&self) -> impl Iterator<Item = (&str, f32)> {
         self.values.iter().map(|(k, &v)| (k.as_str(), v))

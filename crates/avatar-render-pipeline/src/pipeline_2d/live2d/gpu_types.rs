@@ -57,6 +57,8 @@ pub struct DrawUniform {
     pub offset_and_clip: [f32; 4],
     pub fx0: [f32; 4],
     pub shadow_col: [f32; 4],
+    pub multiply: [f32;4],
+    pub screen: [f32;4],
     /// `[mode, use_clip, mask_layer, reserved]`
     pub flags: [u32; 4],
 }

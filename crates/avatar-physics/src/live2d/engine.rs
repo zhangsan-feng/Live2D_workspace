@@ -165,7 +165,7 @@ impl Live2DPhysicsEngine {
             }
         }
 
-        self.strands.update(raw_dt,params,config.enabled);
+        self.strands.update(raw_dt, params, config.enabled);
         if !config.enabled {
             for ch in &self.chains {
                 for out in &ch.spec.outputs {
@@ -255,11 +255,7 @@ impl Live2DPhysicsEngine {
             let spec = &active.spec;
             let mut target_angle = 0.0f32;
             for term in &spec.angle {
-                target_angle += eval_angle_term(
-                    term,
-                    params,
-                    aquatic,
-                );
+                target_angle += eval_angle_term(term, params, aquatic);
             }
 
             let mut impulse = 0.0f32;
@@ -370,7 +366,6 @@ fn eval_angle_term(
     }
     if let Some(sig) = term.signal {
         let s = match sig {
-            // Ambient wind is intentionally disabled for the studio.
             PhysicsSignal::Breeze1 | PhysicsSignal::Breeze2 => 0.0,
             PhysicsSignal::Aquatic => aquatic,
             PhysicsSignal::GravityX | PhysicsSignal::GravityY | PhysicsSignal::ShakeX | PhysicsSignal::ShakeY => 0.0,

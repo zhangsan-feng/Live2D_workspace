@@ -2,11 +2,7 @@
 //! for natural 2D skeleton body swaying and S-curve weight shift.
 use super::{core::*, spring::BoneParamDriver};
 
-pub const BODY_DRIVER_PARAMS: [&str; 3] = [
-    "ParamBodyAngleX",
-    "ParamBodyAngleY",
-    "ParamBodyAngleZ",
-];
+pub const BODY_DRIVER_PARAMS: [&str; 3] = ["ParamBodyAngleX", "ParamBodyAngleY", "ParamBodyAngleZ"];
 
 /// Returns whether a parameter id belongs to the body-angle driver family.
 #[inline]
@@ -17,9 +13,34 @@ pub fn is_body_driver_param(param: &str) -> bool {
 /// Returns `true` when any bone in `rig` actively drives torso/hip motion from
 /// `ParamBodyAngleX/Y/Z`, so the deformer can avoid double-swaying in legacy FFD.
 pub fn rig_drives_body(rig: &SkeletonRig) -> bool {
-    rig.bones
+    let Some(root) = find_body_root(rig) else {
+        return false;
+    };
+    // A limb can react to body parameters without owning the torso FFD.
+    if rig.bones[root]
+        .iter_drivers()
+        .any(|d| is_body_driver_param(&d.param))
+    {
+        return true;
+    }
+    let mut cur = rig
+        .bones
         .iter()
-        .any(|b| b.iter_drivers().any(|d| is_body_driver_param(&d.param)))
+        .position(|b| b.anchor == BoneAnchor::Neck)
+        .or_else(|| rig.bones.iter().position(|b| b.anchor == BoneAnchor::Head));
+    for _ in 0..rig.bones.len() {
+        let Some(i) = cur else {
+            break;
+        };
+        if rig.bones[i]
+            .iter_drivers()
+            .any(|d| is_body_driver_param(&d.param))
+        {
+            return true;
+        }
+        cur = rig.bones[i].parent;
+    }
+    false
 }
 
 /// Locates the root pelvis/body bone (`parent == None`, `anchor == BoneAnchor::Body`)
@@ -30,74 +51,99 @@ pub fn find_body_root(rig: &SkeletonRig) -> Option<usize> {
         .position(|b| b.parent.is_none() && b.anchor == BoneAnchor::Body)
 }
 
-/// Locates the `(root_hip, spine_chest)` bone pair topologically by walking up
-/// from the `Head`/`Neck` chain toward the `Body` root, independent of bone names.
-fn find_torso_pair(rig: &SkeletonRig) -> Option<(usize, usize)> {
+/// Locates the `(root_hip, optional_waist, spine_chest)` spine chain topologically
+/// by walking up from the `Head`/`Neck` chain toward the `Body` root.
+fn find_torso_chain(rig: &SkeletonRig) -> Option<(usize, Option<usize>, usize)> {
     let root = find_body_root(rig)?;
     if rig.bones[root].dynamic || rig.bones[root].has_any_driver() {
         return None;
     }
-    // Prefer the ancestor of the Head/Neck bone that directly attaches to `root`.
     let anchor_tip = rig
         .bones
         .iter()
         .position(|b| b.anchor == BoneAnchor::Neck)
         .or_else(|| rig.bones.iter().position(|b| b.anchor == BoneAnchor::Head));
     if let Some(mut cur) = anchor_tip {
+        let mut chain: Vec<usize> = Vec::new();
         for _ in 0..rig.bones.len() {
             let Some(p) = rig.bones[cur].parent else {
                 break;
             };
             if p == root {
-                let b = &rig.bones[cur];
-                if !b.dynamic && !b.has_any_driver() && b.tail[1] < b.head[1] {
-                    return Some((root, cur));
+                if chain.is_empty() {
+                    let b = &rig.bones[cur];
+                    if !b.dynamic && !b.has_any_driver() && b.tail[1] < b.head[1] {
+                        return Some((root, None, cur));
+                    }
+                } else {
+                    let waist = cur;
+                    let chest = chain[0];
+                    if !rig.bones[waist].dynamic
+                        && !rig.bones[waist].has_any_driver()
+                        && !rig.bones[chest].dynamic
+                        && !rig.bones[chest].has_any_driver()
+                    {
+                        return Some((root, Some(waist), chest));
+                    }
                 }
                 break;
+            }
+            if rig.bones[cur].anchor == BoneAnchor::None {
+                chain.push(cur);
             }
             cur = p;
         }
     }
-    // Fallback: any non-dynamic upward child directly under `root`.
     let spine = rig.bones.iter().enumerate().position(|(i, b)| {
-        i != root && b.parent == Some(root) && !b.dynamic && !b.has_any_driver() && b.tail[1] < b.head[1]
+        i != root
+            && b.parent == Some(root)
+            && !b.dynamic
+            && !b.has_any_driver()
+            && b.tail[1] < b.head[1]
     })?;
-    Some((root, spine))
+    Some((root, None, spine))
 }
 
-/// Installs anatomical hip-sway (`root`) and waist/chest S-curve (`spine`) parameter
-/// drivers on a generated or bundled 2D skeleton unless the skeleton already authors
-/// explicit `ParamBodyAngle*` drivers.
+/// Installs anatomical hip-sway (`root`), mid-waist (`waist`), and chest S-curve (`spine`)
+/// parameter drivers on a generated or bundled 2D skeleton unless explicit drivers exist.
 pub fn bind_torso_drivers(rig: &mut SkeletonRig) {
     if rig_drives_body(rig) {
         return;
     }
-    let Some((root, spine)) = find_torso_pair(rig) else {
+    let Some((root, waist, spine)) = find_torso_chain(rig) else {
         return;
     };
     let torso_h = (rig.bones[root].head[1] - rig.bones[spine].tail[1])
         .abs()
         .clamp(120.0, 700.0);
 
-    // 1. Pelvis / Hip (`root`): subtle tilt + counter hip-shift on roll (`ParamBodyAngleZ`),
-    //    smooth lateral hip sway on body yaw (`ParamBodyAngleX`), vertical bob on pitch (`ParamBodyAngleY`).
+    // Local counter-rotation: pelvis and chest oppose the mid-waist.
+    // Different spring frequencies provide follow-through on direction changes.
     rig.bones[root].driver = Some(
-        BoneParamDriver::symmetric("ParamBodyAngleZ", 0.055)
-            .with_translation(-0.042 * torso_h, 0.0),
+        BoneParamDriver::symmetric("ParamBodyAngleZ", -0.075)
+            .with_translation(-0.045 * torso_h, 0.0)
+            .with_spring(3.4, 0.83, 0.2),
     );
     rig.bones[root].extra_drivers = vec![
-        BoneParamDriver::symmetric("ParamBodyAngleX", 0.032)
-            .with_translation(0.045 * torso_h, 0.0),
+        BoneParamDriver::symmetric("ParamBodyAngleX", -0.065)
+            .with_translation(0.065 * torso_h, 0.0)
+            .with_spring(3.1, 0.86, 0.2),
         BoneParamDriver::translation("ParamBodyAngleY", 0.0, -0.020 * torso_h),
     ];
 
-    // 2. Waist / Chest (`spine`): main upper-body lean & S-curve follow-through atop the hip,
-    //    carrying shoulders, arms, neck, and head cohesively.
-    rig.bones[spine].driver = Some(BoneParamDriver::symmetric("ParamBodyAngleZ", 0.115));
-    rig.bones[spine].extra_drivers = vec![
-        BoneParamDriver::symmetric("ParamBodyAngleX", 0.052)
-            .with_translation(0.022 * torso_h, 0.0),
-        BoneParamDriver::translation("ParamBodyAngleY", 0.0, -0.022 * torso_h)
-            .with_scale(0.025, -0.012),
-    ];
+    if let Some(w) = waist {
+        rig.bones[w].driver =
+            Some(BoneParamDriver::symmetric("ParamBodyAngleZ", 0.24).with_spring(2.4, 0.82, 0.0));
+        rig.bones[w].extra_drivers =
+            vec![BoneParamDriver::symmetric("ParamBodyAngleX", 0.17).with_spring(2.5, 0.82, 0.0)];
+        rig.bones[spine].driver =
+            Some(BoneParamDriver::symmetric("ParamBodyAngleZ", -0.09).with_spring(1.9, 0.87, 0.0));
+        rig.bones[spine].extra_drivers =
+            vec![BoneParamDriver::symmetric("ParamBodyAngleX", -0.055).with_spring(2.0, 0.85, 0.0)];
+    } else {
+        rig.bones[spine].driver =
+            Some(BoneParamDriver::symmetric("ParamBodyAngleZ", 0.16).with_spring(2.3, 0.84, 0.0));
+        rig.bones[spine].extra_drivers =
+            vec![BoneParamDriver::symmetric("ParamBodyAngleX", 0.12).with_spring(2.3, 0.84, 0.0)];
+    }
 }

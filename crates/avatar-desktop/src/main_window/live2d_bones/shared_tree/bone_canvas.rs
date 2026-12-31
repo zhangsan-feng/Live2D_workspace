@@ -1,9 +1,9 @@
 //! Generic object-capability vector renderer for 2D bone trees:
 //! tapered Spine/Blender arrow bones colored by functional role (driven, control, dynamic physics),
 //! with live `parent A -> selected -> child B` linkage highlights.
-use avatar_core::live2d::skeleton2d::{
-    Point, SkeletonRig, TreeBone, length, sub, subtree_bones,
-};
+pub(crate) use super::bone_style::draw_bone;
+use super::bone_style::{draw_bone_styled, trace_diamond};
+use avatar_core::live2d::skeleton2d::{Point, SkeletonRig, TreeBone, length, sub, subtree_bones};
 use avatar_pipeline::SkeletonEditorSnapshot;
 use nsh_core::canvas::{LineCap, LineJoin};
 use nsh_core::prelude::*;
@@ -13,6 +13,9 @@ use std::f32::consts::TAU;
 pub(crate) enum BoneDisplayFilter {
     /// All bones (unrelated physics bones drawn slimmer so driven/linked chains stand out).
     All,
+    Body,
+    Clothing,
+    Hair,
     /// Non-dynamic control/driven bones only; selected bone & its parent/children remain visible.
     Control,
     /// Dynamic physics bones only; selected bone & its direct parent remain visible.
@@ -121,32 +124,63 @@ impl SelectionRelation {
     }
 
     fn is_linked(&self, i: usize, selected: usize) -> bool {
-        i == selected
-            || self.parent == Some(i)
-            || self.descendants.get(i).copied().unwrap_or(false)
+        i == selected || self.parent == Some(i) || self.descendants.get(i).copied().unwrap_or(false)
     }
 }
 
-pub(crate) fn bone_visible(
-    rig: &SkeletonRig,
-    index: usize,
+pub(crate) fn visible_bones(
+    snap: &SkeletonEditorSnapshot,
     selected: usize,
     filter: BoneDisplayFilter,
-) -> bool {
-    let Some(bone) = rig.bones.get(index) else {
-        return false;
+) -> Vec<bool> {
+    let rig = &snap.rig;
+    let domain = match filter {
+        BoneDisplayFilter::Body => super::bone_domains::BODY,
+        BoneDisplayFilter::Clothing => super::bone_domains::CLOTHING,
+        BoneDisplayFilter::Hair => super::bone_domains::HAIR,
+        _ => 0,
     };
-    if index == selected {
-        return true;
-    }
-    match filter {
-        BoneDisplayFilter::All => true,
-        BoneDisplayFilter::Control => !bone.dynamic,
-        BoneDisplayFilter::Physics => {
-            bone.dynamic || rig.bones.get(selected).and_then(|s| s.parent) == Some(index)
+    let domains = if domain != 0 {
+        super::bone_domains::domains(snap)
+    } else {
+        Vec::new()
+    };
+    let rel = SelectionRelation::compute(rig, selected);
+    let mut visible: Vec<bool> = rig
+        .bones
+        .iter()
+        .enumerate()
+        .map(|(index, bone)| {
+            index == selected
+                || match filter {
+                    BoneDisplayFilter::All => true,
+                    BoneDisplayFilter::Body
+                    | BoneDisplayFilter::Clothing
+                    | BoneDisplayFilter::Hair => domains[index] & domain != 0,
+                    BoneDisplayFilter::Control => !bone.dynamic,
+                    BoneDisplayFilter::Physics => bone.dynamic || rel.parent == Some(index),
+                    BoneDisplayFilter::Branch => rel.in_branch(index, selected),
+                }
+        })
+        .collect();
+    // Include support ancestors so clothes/hair still show their attachment
+    // to the skeleton, instead of appearing to float as disconnected bones.
+    if domain != 0 {
+        for i in 0..visible.len() {
+            if !visible[i] {
+                continue;
+            }
+            let mut cursor = rig.bones[i].parent;
+            for _ in 0..visible.len() {
+                let Some(p) = cursor.filter(|&p| p < visible.len()) else {
+                    break;
+                };
+                visible[p] = true;
+                cursor = rig.bones[p].parent;
+            }
         }
-        BoneDisplayFilter::Branch => SelectionRelation::compute(rig, selected).in_branch(index, selected),
     }
+    visible
 }
 
 /// Counts how many layers have non-zero skinning weight referencing `bone_id`.
@@ -167,12 +201,7 @@ pub(crate) fn relationship_summary(snap: &SkeletonEditorSnapshot, id: usize) -> 
     let Some(b) = rig.bones.get(id) else {
         return (String::new(), String::new());
     };
-    let line1 = format!(
-        "当前：{} {} · {}",
-        id + 1,
-        b.name,
-        bone_role_label(rig, id)
-    );
+    let line1 = format!("当前：{} {} · {}", id + 1, b.name, bone_role_label(rig, id));
     let parent_desc = b
         .parent
         .and_then(|p| rig.bones.get(p).map(|pb| format!("{} {}", p + 1, pb.name)))
@@ -187,270 +216,11 @@ pub(crate) fn relationship_summary(snap: &SkeletonEditorSnapshot, id: usize) -> 
     } else {
         format!("{} 子骨", children.len())
     };
-    let line2 = format!("父 {} → 本骨 → {} · 绑 {} 层", parent_desc, child_desc, bound_layers);
+    let line2 = format!(
+        "父 {} → 本骨 → {} · 绑 {} 层",
+        parent_desc, child_desc, bound_layers
+    );
     (line1, line2)
-}
-
-struct BonePalette {
-    fill: Rgba,
-    stroke: Rgba,
-    joint_fill: Rgba,
-    joint_stroke: Rgba,
-    halo: Rgba,
-    line_width: f32,
-    width_scale: f32,
-    dashed: bool,
-}
-
-fn palette_for(role: BoneVisualRole, compact: bool, subdued: bool) -> BonePalette {
-    match role {
-        BoneVisualRole::Driven => BonePalette {
-            fill: if subdued { rgba(0x10b98126) } else { rgba(0x10b9814a) },
-            stroke: if subdued { rgba(0x059669a8) } else { rgba(0x059669f5) },
-            joint_fill: rgba(0xfffffff2),
-            joint_stroke: rgba(0x047857ff),
-            halo: rgba(0x0f172a80),
-            line_width: if compact { 1.35 } else { 1.75 },
-            width_scale: if subdued { 0.85 } else { 1.05 },
-            dashed: false,
-        },
-        BoneVisualRole::Control => BonePalette {
-            fill: if subdued { rgba(0x0ea5e924) } else { rgba(0x0ea5e944) },
-            stroke: if subdued { rgba(0x0284c7a0) } else { rgba(0x0284c7f0) },
-            joint_fill: rgba(0xf0f9fff2),
-            joint_stroke: rgba(0x0369a1ff),
-            halo: rgba(0x0f172a78),
-            line_width: if compact { 1.2 } else { 1.6 },
-            width_scale: if subdued { 0.80 } else { 0.96 },
-            dashed: false,
-        },
-        BoneVisualRole::Dynamic => {
-            if subdued {
-                BonePalette {
-                    fill: rgba(0x8b5cf61c),
-                    stroke: rgba(0x7c3aed6e),
-                    joint_fill: rgba(0xf5f3ffaa),
-                    joint_stroke: rgba(0x6d28d980),
-                    halo: rgba(0x0f172a28),
-                    line_width: if compact { 0.85 } else { 1.1 },
-                    width_scale: 0.56,
-                    dashed: false,
-                }
-            } else {
-                BonePalette {
-                    fill: rgba(0x8b5cf642),
-                    stroke: rgba(0x7c3aedf0),
-                    joint_fill: rgba(0xf5f3fff2),
-                    joint_stroke: rgba(0x6d28d9ff),
-                    halo: rgba(0x0f172a78),
-                    line_width: if compact { 1.25 } else { 1.6 },
-                    width_scale: 0.88,
-                    dashed: false,
-                }
-            }
-        }
-        BoneVisualRole::Selected => BonePalette {
-            fill: rgba(0xf59e0b68),
-            stroke: rgba(0xea580cff),
-            joint_fill: rgba(0xffffffff),
-            joint_stroke: rgba(0xc2410cff),
-            halo: rgba(0x0f172ac0),
-            line_width: if compact { 1.75 } else { 2.2 },
-            width_scale: 1.12,
-            dashed: false,
-        },
-        BoneVisualRole::Ghost => BonePalette {
-            fill: rgba(0x94a3b818),
-            stroke: rgba(0x64748b82),
-            joint_fill: rgba(0x94a3b830),
-            joint_stroke: rgba(0x64748b82),
-            halo: rgba(0x00000000),
-            line_width: if compact { 0.85 } else { 1.1 },
-            width_scale: 0.85,
-            dashed: true,
-        },
-    }
-}
-
-/// Draws a single classic Spine / Blender tapered arrow/kite bone from `head` to `tail`.
-pub(crate) fn draw_bone(
-    p: Painter,
-    head: Point,
-    tail: Point,
-    role: BoneVisualRole,
-    cfg: DrawConfig,
-) -> Painter {
-    draw_bone_styled(p, head, tail, role, cfg, false, false)
-}
-
-fn draw_bone_styled(
-    mut p: Painter,
-    head: Point,
-    tail: Point,
-    role: BoneVisualRole,
-    cfg: DrawConfig,
-    subdued: bool,
-    parent_badge: bool,
-) -> Painter {
-    if !head[0].is_finite()
-        || !head[1].is_finite()
-        || !tail[0].is_finite()
-        || !tail[1].is_finite()
-    {
-        return p;
-    }
-    let pal = palette_for(role, cfg.compact, subdued);
-    let dx = tail[0] - head[0];
-    let dy = tail[1] - head[1];
-    let len = dx.hypot(dy);
-    if !len.is_finite() {
-        return p;
-    }
-    let selected = role == BoneVisualRole::Selected;
-
-    let min_joint = (if cfg.compact { 2.0_f32 } else { 3.1_f32 }) * pal.width_scale.max(0.65);
-    let max_joint = (if cfg.compact { 3.8_f32 } else { 5.8_f32 }) * pal.width_scale.max(0.65);
-    let joint_r = (len * if cfg.compact { 0.13 } else { 0.10 }).clamp(min_joint, max_joint)
-        + if selected { 0.55 } else { 0.0 };
-
-    p = p
-        .save()
-        .line_join(LineJoin::Round)
-        .line_cap(LineCap::Round);
-    if pal.dashed {
-        p = p.line_dash(&[px(3.0), px(2.5)]);
-    }
-
-    if len < 2.0 {
-        let r = joint_r * 1.35;
-        p = trace_diamond(p, head, r);
-        p = stroke_and_fill(p, &pal, cfg.with_halo);
-    } else {
-        let ux = dx / len;
-        let uy = dy / len;
-        let nx = -uy;
-        let ny = ux;
-
-        let collar_max = len * 0.42;
-        let collar_min = (joint_r * 1.05).min(collar_max);
-        let collar_t = (len * 0.21).clamp(collar_min, collar_max);
-        let max_half_w = (if cfg.compact {
-            if selected { 6.2_f32 } else { 5.2_f32 }
-        } else if selected {
-            11.5_f32
-        } else {
-            9.2_f32
-        }) * pal.width_scale;
-        let min_half_w = ((if cfg.compact { 2.0_f32 } else { 3.2_f32 }) * pal.width_scale)
-            .min(len * 0.36)
-            .min(max_half_w);
-        let half_w =
-            (len * if cfg.compact { 0.145 } else { 0.12 } * pal.width_scale)
-                .clamp(min_half_w, max_half_w);
-
-        let left = [
-            head[0] + ux * collar_t + nx * half_w,
-            head[1] + uy * collar_t + ny * half_w,
-        ];
-        let right = [
-            head[0] + ux * collar_t - nx * half_w,
-            head[1] + uy * collar_t - ny * half_w,
-        ];
-
-        p = p
-            .begin_path()
-            .move_to(head[0], head[1])
-            .line_to(left[0], left[1])
-            .line_to(tail[0], tail[1])
-            .line_to(right[0], right[1])
-            .close_path();
-        p = stroke_and_fill(p, &pal, cfg.with_halo);
-
-        if !pal.dashed
-            && pal.width_scale >= 0.72
-            && len >= if cfg.compact { 18.0 } else { 28.0 }
-        {
-            let ridge_start = [head[0] + ux * joint_r, head[1] + uy * joint_r];
-            let ridge_end = [tail[0] - ux * 2.0, tail[1] - uy * 2.0];
-            p = p
-                .begin_path()
-                .move_to(ridge_start[0], ridge_start[1])
-                .line_to(ridge_end[0], ridge_end[1])
-                .stroke_color(if selected {
-                    rgba(0xffffffb0)
-                } else {
-                    rgba(0xffffff4c)
-                })
-                .line_width(if selected { 1.1 } else { 0.75 })
-                .stroke();
-        }
-    }
-
-    let socket_r = (joint_r * 0.85).max(1.5);
-    p = p
-        .line_dash(&[])
-        .begin_path()
-        .arc(head[0], head[1], socket_r, 0.0, TAU)
-        .close_path();
-    if cfg.with_halo && pal.halo.a > 0.0 {
-        p = p
-            .stroke_color(pal.halo)
-            .line_width(pal.line_width + 1.4)
-            .stroke();
-    }
-    p = p
-        .fill_color(pal.joint_fill)
-        .fill()
-        .stroke_color(pal.joint_stroke)
-        .line_width(pal.line_width)
-        .stroke();
-
-    // Direct parent `A` of the selected bone gets an amber ring around its root joint
-    if parent_badge {
-        p = p
-            .begin_path()
-            .arc(head[0], head[1], socket_r + 2.2, 0.0, TAU)
-            .close_path()
-            .stroke_color(rgba(0xf59e0be8))
-            .line_width(if cfg.compact { 1.3 } else { 1.7 })
-            .stroke();
-    }
-
-    if selected && len >= 2.0 {
-        let tip_r = if cfg.compact { 2.5 } else { 3.5 };
-        p = trace_diamond(p, tail, tip_r)
-            .fill_color(rgb(0xffffff))
-            .fill()
-            .stroke_color(pal.joint_stroke)
-            .line_width(if cfg.compact { 1.2 } else { 1.5 })
-            .stroke();
-    }
-
-    p.restore()
-}
-
-fn trace_diamond(p: Painter, c: Point, r: f32) -> Painter {
-    p.begin_path()
-        .move_to(c[0], c[1] - r)
-        .line_to(c[0] + r, c[1])
-        .line_to(c[0], c[1] + r)
-        .line_to(c[0] - r, c[1])
-        .close_path()
-}
-
-fn stroke_and_fill(mut p: Painter, pal: &BonePalette, with_halo: bool) -> Painter {
-    if with_halo && pal.halo.a > 0.0 {
-        p = p
-            .stroke_color(pal.halo)
-            .line_width(pal.line_width + 1.7)
-            .stroke();
-    }
-    if pal.fill.a > 0.0 {
-        p = p.fill_color(pal.fill).fill();
-    }
-    p.stroke_color(pal.stroke)
-        .line_width(pal.line_width)
-        .stroke()
 }
 
 /// Draws a clear directional link from parent `from` to child `to` for active `A -> B` highlights.
@@ -510,6 +280,7 @@ pub(crate) fn paint_skeleton(
     let pose = &snap.pose;
     let has_pose = pose.len() == bones.len();
     let rel = SelectionRelation::compute(rig, selected_bone);
+    let visible = visible_bones(snap, selected_bone, filter);
 
     let live_endpoints = |i: usize| -> (Point, Point) {
         if has_pose {
@@ -525,13 +296,13 @@ pub(crate) fn paint_skeleton(
         .line_dash(&[px(3.0), px(3.0)])
         .line_width(if cfg.compact { 0.8 } else { 1.0 });
     for (i, b) in bones.iter().enumerate() {
-        if !bone_visible(rig, i, selected_bone, filter) {
+        if !visible[i] {
             continue;
         }
         let Some(parent) = b.parent else {
             continue;
         };
-        if parent >= bones.len() || !bone_visible(rig, parent, selected_bone, filter) {
+        if parent >= bones.len() || !visible[parent] {
             continue;
         }
         // Active `parent -> selected` and `selected -> child` links are painted prominently below.
@@ -561,7 +332,7 @@ pub(crate) fn paint_skeleton(
     // 2. Ghost bind-pose bones only where live pose diverges noticeably from bind pose
     if has_pose {
         for (i, b) in bones.iter().enumerate() {
-            if !bone_visible(rig, i, selected_bone, filter) {
+            if !visible[i] {
                 continue;
             }
             let bh = project(b.head);
@@ -576,11 +347,7 @@ pub(crate) fn paint_skeleton(
 
     // 3. Unrelated dynamic physics bones first (slim & translucent so active links pop)
     for (i, b) in bones.iter().enumerate() {
-        if i == selected_bone
-            || !b.dynamic
-            || rel.is_linked(i, selected_bone)
-            || !bone_visible(rig, i, selected_bone, filter)
-        {
+        if i == selected_bone || !b.dynamic || rel.is_linked(i, selected_bone) || !visible[i] {
             continue;
         }
         let (h, t) = live_endpoints(i);
@@ -590,11 +357,7 @@ pub(crate) fn paint_skeleton(
 
     // 4. Unrelated control/driven bones
     for (i, b) in bones.iter().enumerate() {
-        if i == selected_bone
-            || b.dynamic
-            || rel.is_linked(i, selected_bone)
-            || !bone_visible(rig, i, selected_bone, filter)
-        {
+        if i == selected_bone || b.dynamic || rel.is_linked(i, selected_bone) || !visible[i] {
             continue;
         }
         let (h, t) = live_endpoints(i);
@@ -603,7 +366,10 @@ pub(crate) fn paint_skeleton(
     }
 
     // 5. Colliders (subtle dashed circles)
-    if filter != BoneDisplayFilter::Control {
+    if matches!(
+        filter,
+        BoneDisplayFilter::All | BoneDisplayFilter::Physics | BoneDisplayFilter::Branch
+    ) {
         for (i, c) in rig.colliders.iter().enumerate() {
             let center = project(c.center);
             let r = (c.radius * scale).max(2.0);
@@ -635,7 +401,7 @@ pub(crate) fn paint_skeleton(
     if selected_bone < bones.len() {
         let (sel_h, sel_t) = live_endpoints(selected_bone);
         if let Some(parent) = rel.parent
-            && bone_visible(rig, parent, selected_bone, filter)
+            && visible[parent]
         {
             let (_, p_tail) = live_endpoints(parent);
             p = draw_active_link(p, p_tail, sel_h, rgba(0xf59e0bd8), cfg.compact);
@@ -643,7 +409,7 @@ pub(crate) fn paint_skeleton(
             p = draw_bone_styled(p, ph, pt, classify_bone_role(rig, parent), cfg, false, true);
         }
         for (i, b) in bones.iter().enumerate() {
-            if !rel.descendants[i] || !bone_visible(rig, i, selected_bone, filter) {
+            if !rel.descendants[i] || !visible[i] {
                 continue;
             }
             if b.parent == Some(selected_bone) {
@@ -662,6 +428,9 @@ pub(crate) fn paint_skeleton(
 
     // 7. IK targets (diamond + crosshair gizmo)
     for ik in &rig.ik {
+        if !visible.get(ik.effector).copied().unwrap_or(false) {
+            continue;
+        }
         let pos = project(ik.target);
         let r = if cfg.compact { 4.5 } else { 6.5 };
         p = p.save().line_join(LineJoin::Round);

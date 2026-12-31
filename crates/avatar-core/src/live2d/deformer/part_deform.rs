@@ -24,6 +24,7 @@ use crate::live2d::{
 /// Baked per-part vertex blend shape table.
 #[derive(Debug, Clone)]
 pub struct BakedVertexBlend {
+    pub source: String,
     pub param: String,
     pub keys: Vec<f32>,
     pub forms: Vec<Vec<f32>>,
@@ -32,6 +33,7 @@ pub struct BakedVertexBlend {
 /// Opacity blend target bound to a single part.
 #[derive(Debug, Clone)]
 pub struct OpacityBlend {
+    pub source: String,
     pub param: String,
     pub keys: Vec<f32>,
     pub values: Vec<f32>,
@@ -91,6 +93,7 @@ pub(super) fn deform_single_part(
     suppress_arm_ffd: bool,
     arm_frame: Option<AnchorFrame>,
     shoulder_attachment: Option<ShoulderAttachment>,
+    defer_body_shift: bool,
 ) {
     let role = part.role;
     let turn = &part.meta.turn;
@@ -654,7 +657,7 @@ pub(super) fn deform_single_part(
         }
 
         // Apply whole-body camera shift / lean field.
-        if kin.body_shift.active && arm_frame.is_none() {
+        if kin.body_shift.active && !defer_body_shift && arm_frame.is_none() {
             let w = if role == PartRole::PropFloat { 0.45 } else { 1.0 };
             let (shifted, _) = kin.body_shift.project(x, y, w);
             x = shifted[0];

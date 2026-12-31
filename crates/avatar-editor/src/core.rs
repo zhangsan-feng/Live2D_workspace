@@ -49,6 +49,22 @@ impl<T: Clone + PartialEq> EditHistory<T> {
             self.undo.pop_front();
         }
     }
+    /// Return the source and destination snapshots of one chronological edit.
+    /// Callers that own transient runtime state may apply only the authored differences.
+    pub fn undo_transition(&mut self) -> Option<(T, T)> {
+        let edit = self.undo.pop_back()?;
+        let transition = (edit.after.clone(), edit.before.clone());
+        self.redo.push(edit);
+        Some(transition)
+    }
+
+    pub fn redo_transition(&mut self) -> Option<(T, T)> {
+        let edit = self.redo.pop()?;
+        let transition = (edit.before.clone(), edit.after.clone());
+        self.undo.push_back(edit);
+        Some(transition)
+    }
+
     pub fn undo(&mut self, current: &T) -> Option<T> {
         if &self.undo.back()?.after != current {
             self.clear();

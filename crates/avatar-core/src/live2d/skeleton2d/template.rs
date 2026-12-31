@@ -1,5 +1,5 @@
 //! Automatic anatomical 2D shared-skeleton template builder from `RigManifest` anchors.
-use super::{core::*, spring::*, template_extra::*, template_parts::*, weights::auto_skin_for_bones};
+use super::{core::*, spring::*, template_extra::*, template_clothing::*, template_parts::*, weights::auto_skin_for_bones};
 use crate::live2d::{
     deformer::anchors::compute_unified_anchors,
     manifest::{PartBounds, RigManifest},
@@ -213,6 +213,8 @@ pub fn generate_default_skeleton(manifest: &RigManifest) -> SkeletonRig {
         ids
     });
 
+    let skirt_lining = build_lining(&mut b, manifest, root, head_h, bone_r);
+
     // 6. Default Head & Torso Circle Colliders
     let head_center = anchors.face_base_bounds.map_or(
         [head_p[0], (head_p[1] - head_h * 0.42).max(4.0)],
@@ -234,7 +236,9 @@ pub fn generate_default_skeleton(manifest: &RigManifest) -> SkeletonRig {
             part.role_as.as_deref(),
         );
         let bounds = [part.bounds.x, part.bounds.y, part.bounds.w, part.bounds.h];
-        let branch: Option<&[usize]> = if is_side_ribbon_part(&part.id, res.role) {
+        let branch: Option<&[usize]> = if is_skirt_lining(part) && skirt_lining.is_some() {
+            skirt_lining.as_deref()
+        } else if is_side_ribbon_part(&part.id, res.role) {
             if res.side >= 0 { ribbon_l.as_deref() } else { ribbon_r.as_deref() }
         } else {
             match res.role {
@@ -286,7 +290,9 @@ pub fn generate_default_skeleton(manifest: &RigManifest) -> SkeletonRig {
 
     super::bind_hand_fingers(&mut b.rig, &manifest.parts);
     super::ensure_leg_bones(&mut b.rig, &manifest.parts);
+    super::enrich_humanoid_bones(&mut b.rig, &manifest.parts);
     super::bind_torso_drivers(&mut b.rig);
+    super::bind_humanoid_motion(&mut b.rig);
     b.rig
 }
 
@@ -301,7 +307,9 @@ pub fn generate_arm_skeleton(manifest: &RigManifest) -> SkeletonRig {
     bind_arms(&mut b, manifest, None, &left, &right);
     super::bind_hand_fingers(&mut b.rig, &manifest.parts);
     super::ensure_leg_bones(&mut b.rig, &manifest.parts);
+    super::enrich_humanoid_bones(&mut b.rig, &manifest.parts);
     super::bind_torso_drivers(&mut b.rig);
+    super::bind_humanoid_motion(&mut b.rig);
     b.rig
 }
 

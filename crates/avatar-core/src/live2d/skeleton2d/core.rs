@@ -76,6 +76,10 @@ fn is_unit_scale(p: &Point) -> bool {
     (p[0] - 1.0).abs() < 1e-6 && (p[1] - 1.0).abs() < 1e-6
 }
 
+fn is_normal_inherit(i: &super::BoneInherit) -> bool {
+    *i == super::BoneInherit::Normal
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TreeBone {
     pub name: String,
@@ -108,6 +112,12 @@ pub struct TreeBone {
     /// Authored bone-local `[along, across]` scale relative to bind pose.
     #[serde(default = "default_scale_one", skip_serializing_if = "is_unit_scale")]
     pub scale: Point,
+    /// Authored bone-local `[shear_x, shear_y]` angular offsets in radians.
+    #[serde(default, skip_serializing_if = "is_zero_point")]
+    pub shear: Point,
+    /// Spine / `zipzi-eval` transform inheritance mode from parent bone.
+    #[serde(default, skip_serializing_if = "is_normal_inherit")]
+    pub inherit: super::BoneInherit,
 }
 
 impl TreeBone {
@@ -128,6 +138,8 @@ impl TreeBone {
             extra_drivers: Vec::new(),
             translation: [0.0, 0.0],
             scale: [1.0, 1.0],
+            shear: [0.0, 0.0],
+            inherit: super::BoneInherit::Normal,
         }
     }
     pub fn clamp(&self, a: f32) -> f32 {
@@ -156,6 +168,7 @@ impl TreeBone {
             && self.extra_drivers.iter().all(BoneParamDriver::valid)
             && valid_point(self.translation)
             && self.scale.iter().all(|s| s.is_finite() && (0.2..=3.0).contains(s))
+            && self.shear.iter().all(|s| s.is_finite() && (-PI..=PI).contains(s))
     }
 }
 
@@ -183,9 +196,12 @@ pub type WeightPoint = [Influence; 4];
 
 /// A UV paint field; each actual mesh vertex samples four neighbors. Sparse weights
 /// keep authored storage independent of the renderer's mesh tessellation.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LayerSkin {
     pub points: Vec<WeightPoint>,
+    /// Optional exact mesh-vertex bindings for the generic evaluator. Unlisted
+    /// vertices continue to sample the editable UV weight field.
+    pub vertices: Option<super::MeshVertexSkin>,
 }
 
 impl LayerSkin {
@@ -194,6 +210,7 @@ impl LayerSkin {
         point[0] = Influence { bone, weight: 1.0 };
         Self {
             points: vec![point; PAINT_GRID * PAINT_GRID],
+            vertices: None,
         }
     }
     pub fn weight(&self, point: usize, bone: usize) -> f32 {
@@ -217,6 +234,7 @@ impl LayerSkin {
     }
     pub fn valid(&self, bones: usize) -> bool {
         self.points.len() == PAINT_GRID * PAINT_GRID
+            && self.vertices.as_ref().is_none_or(|v| v.valid(bones))
             && self.points.iter().all(|p| {
                 p.iter().enumerate().all(|(i, w)| {
                     (0.0..=1.0).contains(&w.weight)
@@ -238,6 +256,12 @@ pub struct SkeletonRig {
     /// by dynamic shared-skeleton bones to avoid double-swinging.
     #[serde(default = "default_true")]
     pub suppress_overlapping_physics3: bool,
+    /// Layer IDs explicitly configured to be driven by 2D skeleton physics
+    /// instead of legacy FFD/Physics3 secondary sway.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skeleton_physics_layers: Vec<String>,
+    #[serde(default)]
+    pub evaluation: super::Sp2dEvaluation,
 }
 
 impl Default for SkeletonRig {
@@ -248,6 +272,8 @@ impl Default for SkeletonRig {
             ik: Vec::new(),
             colliders: Vec::new(),
             suppress_overlapping_physics3: true,
+            skeleton_physics_layers: Vec::new(),
+            evaluation: Default::default(),
         }
     }
 }
@@ -296,6 +322,7 @@ impl SkeletonRig {
     pub fn valid(&self) -> bool {
         let n = self.bones.len();
         n <= MAX_TREE_BONES
+            && self.evaluation.valid(n)
             && self.bones.iter().enumerate().all(|(i, b)| b.valid(i, n))
             && (0..n).all(|i| {
                 let mut p = self.bones[i].parent;
@@ -353,6 +380,8 @@ pub struct BoneTransform {
     /// Bone-local `[along, across]` scale multiplier (`[1.0, 1.0]` = rigid).
     pub scale: Point,
     pub projection: Option<BoneProjection>,
+    /// Generic FK's complete bind-to-world linear map (including inherited scale/shear).
+    pub linear: Option<[Point; 2]>,
 }
 
 impl Default for BoneTransform {
@@ -365,17 +394,37 @@ impl Default for BoneTransform {
             rest_axis: [0.0, 1.0],
             scale: [1.0, 1.0],
             projection: None,
+            linear: None,
         }
     }
 }
 
 impl BoneTransform {
+    /// Invert the posed affine for conversion back into parent-local bind space.
+    pub fn inverse_vector(self, v: Point) -> Point {
+        if let Some([x, y]) = self.linear {
+            let det = x[0] * y[1] - y[0] * x[1];
+            if det.abs() > 1e-12 { return [(v[0] * y[1] - v[1] * y[0]) / det, (x[0] * v[1] - x[1] * v[0]) / det]; }
+            return [0.0; 2];
+        }
+        let axis = self.projection.map_or(self.rest_axis, |p| p.rest_axis);
+        let normal = [-axis[1], axis[0]];
+        let unrotated = rotate(v, -self.angle);
+        let [sx, sy] = self.projection.map_or(self.scale, |p| [self.scale[0] * p.along_scale, self.scale[1] * p.across_scale]);
+        add(mul(axis, dot(unrotated, axis) / sx.max(1e-5)), mul(normal, dot(unrotated, normal) / sy.max(1e-5)))
+    }
+    pub fn inverse_point(self, p: Point) -> Point {
+        add(self.rest_head, self.inverse_vector(sub(p, self.head)))
+    }
     #[inline]
     pub fn is_unit_scale(self) -> bool {
         (self.scale[0] - 1.0).abs() < 1e-6 && (self.scale[1] - 1.0).abs() < 1e-6
     }
 
     pub fn transform_vector(self, v: Point) -> Point {
+        if let Some([x, y]) = self.linear {
+            return add(mul(x, v[0]), mul(y, v[1]));
+        }
         let v = if let Some(projection) = self.projection {
             let axis = projection.rest_axis;
             let normal = [-axis[1], axis[0]];
@@ -420,12 +469,26 @@ pub fn forward_extended(
     scales: &[Point],
     out: &mut SkeletonPose,
 ) {
+    forward_full(rig, angles, translations, scales, &[], out);
+}
+
+/// Complete topological forward kinematics supporting per-bone rotation, translation,
+/// scale, shear, and `BoneInherit` modes (`zipzi-eval` compatible).
+pub fn forward_full(
+    rig: &SkeletonRig,
+    angles: &[f32],
+    translations: &[Point],
+    scales: &[Point],
+    shears: &[Point],
+    out: &mut SkeletonPose,
+) {
     fn visit(
         i: usize,
         rig: &SkeletonRig,
         angles: &[f32],
         translations: &[Point],
         scales: &[Point],
+        shears: &[Point],
         out: &mut SkeletonPose,
         visited: &mut [bool; MAX_TREE_BONES],
     ) {
@@ -434,7 +497,7 @@ pub fn forward_extended(
         }
         let bone = &rig.bones[i];
         let parent = bone.parent.map(|p| {
-            visit(p, rig, angles, translations, scales, out, visited);
+            visit(p, rig, angles, translations, scales, shears, out, visited);
             out[p]
         });
         let local_tr = translations
@@ -442,15 +505,48 @@ pub fn forward_extended(
             .copied()
             .unwrap_or(bone.translation);
         let local_sc = scales.get(i).copied().unwrap_or(bone.scale);
-        let sc = [local_sc[0].clamp(0.25, 3.0), local_sc[1].clamp(0.25, 3.0)];
+        let sc = [
+            if local_sc[0] < 0.0 {
+                local_sc[0].clamp(-3.0, -0.1)
+            } else {
+                local_sc[0].clamp(0.1, 3.0)
+            },
+            if local_sc[1] < 0.0 {
+                local_sc[1].clamp(-3.0, -0.1)
+            } else {
+                local_sc[1].clamp(0.1, 3.0)
+            },
+        ];
+        let local_shear = shears.get(i).copied().unwrap_or(bone.shear);
         let authored_head = add(bone.head, local_tr);
         let head = parent.map_or(authored_head, |p| p.transform(authored_head));
-        let angle = parent.map_or(0.0, |p| p.angle)
-            + bone.clamp(angles.get(i).copied().unwrap_or(bone.rotation));
+        let local_angle = bone.clamp(angles.get(i).copied().unwrap_or(bone.rotation));
         let rest_vec = sub(bone.tail, bone.head);
         let rest_len = length(rest_vec).max(1e-4);
         let rest_axis = mul(rest_vec, 1.0 / rest_len);
-        let tail = add(head, rotate(mul(rest_vec, sc[0]), angle));
+        let linear = rig.evaluation.generic().then(|| {
+            super::compose_generic_basis(
+                rest_axis,
+                local_angle,
+                sc,
+                local_shear,
+                bone.inherit,
+                parent,
+            )
+        });
+        let tail = add(
+            head,
+            linear.map_or_else(
+                || rotate(mul(rest_vec, sc[0]), parent.map_or(0.0, |p| p.angle) + local_angle),
+                |[x, y]| add(mul(x, rest_vec[0]), mul(y, rest_vec[1])),
+            ),
+        );
+        let angle = if let Some([x, y]) = linear {
+            let world_axis = add(mul(x, rest_axis[0]), mul(y, rest_axis[1]));
+            super::wrap_rad(world_axis[1].atan2(world_axis[0]) - rest_axis[1].atan2(rest_axis[0]))
+        } else {
+            parent.map_or(0.0, |p| p.angle) + local_angle
+        };
         out[i] = BoneTransform {
             rest_head: bone.head,
             head,
@@ -459,6 +555,7 @@ pub fn forward_extended(
             rest_axis,
             scale: sc,
             projection: None,
+            linear,
         };
         visited[i] = true;
     }
@@ -466,6 +563,6 @@ pub fn forward_extended(
     out.resize(rig.bones.len(), BoneTransform::default());
     let mut visited = [false; MAX_TREE_BONES];
     for i in 0..rig.bones.len() {
-        visit(i, rig, angles, translations, scales, out, &mut visited);
+        visit(i, rig, angles, translations, scales, shears, out, &mut visited);
     }
 }

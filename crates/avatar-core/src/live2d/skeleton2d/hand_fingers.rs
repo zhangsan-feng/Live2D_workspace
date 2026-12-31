@@ -152,6 +152,7 @@ pub fn driver_value(bone: &TreeBone, driver: &BoneParamDriver, params: &Live2DPa
             "ParamBodyAngleX" => raw / 15.0,
             "ParamBodyAngleY" => raw / 10.0,
             "ParamBodyAngleZ" => raw / 12.0,
+            "ParamBreath" => (raw - 0.5) * 2.0,
             "ParamAngleX" | "ParamAngleY" | "ParamAngleZ" => raw / 30.0,
             _ => raw,
         };

@@ -73,6 +73,10 @@ impl Target {
             })
         });
     }
+    pub(super) fn import_idle(&self) {
+        let tree=self.tree_revision;
+        self.run(move |c,r|c.import_sp2d_idle(r,tree).map(|_|"已复制当前自然站立波形，请保存骨骼配置".into()));
+    }
     fn save(&self) {
         self.run(|c, r| c.save_bone_bindings(r).map(|_| "骨骼与权重已保存".into()));
     }
@@ -111,6 +115,7 @@ pub(crate) enum EditMode {
     Head,
     Tail,
     Ik,
+    #[allow(dead_code)] // Internal collider editing mode; not exposed in the workbench.
     Collider,
     Paint,
 }
@@ -119,6 +124,7 @@ pub(crate) fn tab(controller: AppController, ui: WorkbenchSignals) -> impl IntoE
     let selected = ui.skeleton_ui.selected;
     let layer = ui.skeleton_ui.layer;
     let show_layers = signal(false);
+    let constraint_target=signal(0usize);
     let collider = ui.skeleton_ui.collider;
     let mode = ui.skeleton_ui.mode;
     let radius = ui.skeleton_ui.radius;
@@ -187,6 +193,9 @@ pub(crate) fn tab(controller: AppController, ui: WorkbenchSignals) -> impl IntoE
             }
             let id = selected.get().min(n - 1);
             result.push(bone_controls(&t, &snap, id, mode).into_element());
+            if snap.rig.evaluation.generic() {
+                result.push(super::constraints_ui::controls(&t,&snap,id,constraint_target).into_element());
+            }
             result.push(
                 super::layers::controls(
                     &t,
@@ -214,7 +223,6 @@ pub(crate) fn tab(controller: AppController, ui: WorkbenchSignals) -> impl IntoE
                     .into_element(),
                 );
             }
-            result.push(colliders(&t, &snap, id, collider, mode).into_element());
             result
         }))
 }
@@ -238,7 +246,7 @@ fn tree(
                 .flex_wrap()
                 .gap(px(4.0))
                 .child(l2d_pill_button(
-                    || "一键生成默认骨架".into(),
+                    || "生成人体+服装骨架".into(),
                     || false,
                     move || tmpl.generate_template(),
                 ))
@@ -251,12 +259,10 @@ fn tree(
                     },
                 ))
                 .child(t.button(
-                    if snap.rig.suppress_overlapping_physics3 {
-                        "防 Physics3 双重摆动: 开"
-                    } else {
-                        "防 Physics3 双重摆动: 关"
-                    },
-                    SkeletonEdit::SetSuppressPhysics3(!snap.rig.suppress_overlapping_physics3),
+                    if snap.rig.evaluation.generic() { "SP2D: 通用求解 · 切换兼容" } else { "SP2D: 兼容求解 · 切换通用" },
+                    SkeletonEdit::SetEvaluationMode(if snap.rig.evaluation.generic() {
+                        avatar_core::live2d::skeleton2d::EvaluationMode::Legacy
+                    } else { avatar_core::live2d::skeleton2d::EvaluationMode::Generic }),
                 )),
         );
     if n == 0 {
@@ -280,8 +286,19 @@ fn tree(
             ))
             .child(t.button("删除末端", SkeletonEdit::RemoveLeaf(id))),
     );
+    card = card.child(super::diagram::editor(
+        t,
+        snap,
+        id,
+        selected,
+        collider,
+        mode,
+        t.ui.bone_filter,
+        t.ui.bind_artwork,
+    ));
+    let visible = super::bone_canvas::visible_bones(snap, id, t.ui.bone_filter.get());
     card = card.child(view().flex().flex_col().gap(px(2.0)).children(
-        snap.rig.bones.iter().enumerate().map(|(i, b)| {
+        snap.rig.bones.iter().enumerate().filter(|(i, _)| visible[*i]).map(|(i, b)| {
             let mut depth = 0;
             let mut p = b.parent;
             while let Some(parent) = p {
@@ -308,15 +325,7 @@ fn tree(
             .into_element()
         }),
     ));
-    card.child(super::diagram::editor(
-        t,
-        snap,
-        id,
-        selected,
-        collider,
-        mode,
-        t.ui.bone_filter,
-    ))
+    card
     .child(
         view().flex().flex_row().flex_wrap().gap(px(3.0)).children(
             [
@@ -324,7 +333,6 @@ fn tree(
                 ("移动根", EditMode::Head),
                 ("移动尾", EditMode::Tail),
                 ("IK 目标", EditMode::Ik),
-                ("碰撞球", EditMode::Collider),
             ]
             .into_iter()
             .map(|(label, m)| {
@@ -514,160 +522,7 @@ fn bone_controls(
                 }),
             ),
         );
-    card = card
-        .child(t.button(
-            if b.dynamic {
-                "关闭弹簧物理"
-            } else {
-                "启用弹簧物理"
-            },
-            SkeletonEdit::Dynamics {
-                bone: id,
-                enabled: !b.dynamic,
-                radius: b.radius,
-            },
-        ))
-        .child(step_row(
-            t,
-            format!("骨段碰撞半径 {:.1}px", b.radius),
-            SkeletonEdit::Dynamics {
-                bone: id,
-                enabled: b.dynamic,
-                radius: (b.radius - 2.).max(0.),
-            },
-            SkeletonEdit::Dynamics {
-                bone: id,
-                enabled: b.dynamic,
-                radius: (b.radius + 2.).min(10000.),
-            },
-        ));
-    if b.dynamic {
-        let sp = b.spring;
-        card = card
-            .child(step_row(
-                t,
-                format!("刚度 {:.0}", sp.stiffness),
-                SkeletonEdit::SetSpring {
-                    bone: id,
-                    spring: BoneSpringParams {
-                        stiffness: (sp.stiffness - 2.0).max(1.0),
-                        ..sp
-                    },
-                },
-                SkeletonEdit::SetSpring {
-                    bone: id,
-                    spring: BoneSpringParams {
-                        stiffness: (sp.stiffness + 2.0).min(120.0),
-                        ..sp
-                    },
-                },
-            ))
-            .child(step_row(
-                t,
-                format!("阻尼 {:.1}", sp.damping),
-                SkeletonEdit::SetSpring {
-                    bone: id,
-                    spring: BoneSpringParams {
-                        damping: (sp.damping - 0.5).max(0.5),
-                        ..sp
-                    },
-                },
-                SkeletonEdit::SetSpring {
-                    bone: id,
-                    spring: BoneSpringParams {
-                        damping: (sp.damping + 0.5).min(30.0),
-                        ..sp
-                    },
-                },
-            ))
-            .child(step_row(
-                t,
-                format!("重力 {:.0}", sp.gravity),
-                SkeletonEdit::SetSpring {
-                    bone: id,
-                    spring: BoneSpringParams {
-                        gravity: (sp.gravity - 2.0).max(0.0),
-                        ..sp
-                    },
-                },
-                SkeletonEdit::SetSpring {
-                    bone: id,
-                    spring: BoneSpringParams {
-                        gravity: (sp.gravity + 2.0).min(40.0),
-                        ..sp
-                    },
-                },
-            ));
-    }
     card
-}
-
-fn colliders(
-    t: &Target,
-    snap: &SkeletonEditorSnapshot,
-    id: usize,
-    selected: Signal<usize>,
-    mode: Signal<EditMode>,
-) -> View {
-    let b = &snap.rig.bones[id];
-    let c = CircleCollider {
-        bone: Some(id),
-        center: b.tail,
-        radius: (snap.canvas[0].min(snap.canvas[1]) * 0.05).max(1.),
-    };
-    let mut card = l2d_card("物理碰撞体（圆形）")
-        .child(t.button("新增随骨骼碰撞体", SkeletonEdit::AddCollider(c)))
-        .child(t.button(
-            "新增固定碰撞体",
-            SkeletonEdit::AddCollider(CircleCollider { bone: None, ..c }),
-        ))
-        .child(text("动态骨段与圆形碰撞体求解；自身及后代的碰撞体自动排除。").text_xs());
-    let n = snap.rig.colliders.len();
-    if n == 0 {
-        return card;
-    }
-    let i = selected.get().min(n - 1);
-    let c = snap.rig.colliders[i];
-    card = card
-        .child(
-            view()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(3.))
-                .children((0..n).map(|j| {
-                    l2d_pill_button(
-                        move || format!("C{}", j + 1).into(),
-                        move || i == j,
-                        move || selected.set(j),
-                    )
-                    .into_element()
-                })),
-        )
-        .child(step_row(
-            t,
-            format!("半径 {:.0}px", c.radius),
-            SkeletonEdit::SetCollider {
-                index: i,
-                collider: CircleCollider {
-                    radius: (c.radius - 5.).max(0.1),
-                    ..c
-                },
-            },
-            SkeletonEdit::SetCollider {
-                index: i,
-                collider: CircleCollider {
-                    radius: (c.radius + 5.).min(10000.),
-                    ..c
-                },
-            },
-        ))
-        .child(l2d_pill_button(
-            || "在画布移动碰撞体".into(),
-            move || mode.get() == EditMode::Collider,
-            move || mode.set(EditMode::Collider),
-        ));
-    card.child(t.button("删除碰撞体", SkeletonEdit::RemoveCollider(i)))
 }
 
 fn step_row(t: &Target, label: String, dec: SkeletonEdit, inc: SkeletonEdit) -> View {

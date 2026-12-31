@@ -18,6 +18,7 @@ fn control_row() -> View {
 
 pub(super) fn viewport_tab(controller: AppController, ui: WorkbenchSignals) -> impl IntoElement {
     let mode_ctrl = controller.clone();
+    let strength_ctrl = controller.clone();
     let bg_ctrl = controller.clone();
     let physics_ctrl = controller.clone();
     let wire_ctrl = controller.clone();
@@ -25,12 +26,10 @@ pub(super) fn viewport_tab(controller: AppController, ui: WorkbenchSignals) -> i
     let reset_ctrl = controller.clone();
     let center_ctrl = controller;
 
-    let modes: [(&'static str, Live2DTrackingMode); 5] = [
-        ("跟随", Live2DTrackingMode::Cursor),
-        ("系统", Live2DTrackingMode::SystemInput),
-        ("姿态", Live2DTrackingMode::Pose),
-        ("演示", Live2DTrackingMode::Demo),
-        ("手动", Live2DTrackingMode::Manual),
+    let modes = [
+        ("自然站立", Live2DTrackingMode::NaturalStand),
+        ("静止", Live2DTrackingMode::Still),
+        ("视角跟随鼠标", Live2DTrackingMode::Cursor),
     ];
 
     let backgrounds: [(&'static str, BackgroundMode); 4] = [
@@ -46,7 +45,7 @@ pub(super) fn viewport_tab(controller: AppController, ui: WorkbenchSignals) -> i
         .w_full()
         .gap(px(10.0))
         .child(
-            l2d_card("驱动模式").child(control_row().children(modes.into_iter().map(
+            l2d_card("姿态模式").child(control_row().children(modes.into_iter().map(
                 move |(label, mode)| {
                     let c = mode_ctrl.clone();
                     l2d_pill_button(
@@ -60,6 +59,21 @@ pub(super) fn viewport_tab(controller: AppController, ui: WorkbenchSignals) -> i
                     .py(px(5.0))
                 },
             ))),
+        )
+        .child(
+            l2d_card("站立摆动幅度").child(control_row().children(
+                [("轻柔", 0.65_f32), ("自然", 1.0), ("明显", 1.25)].into_iter().map(move |(label, strength)| {
+                    let c = strength_ctrl.clone();
+                    l2d_pill_button(
+                        move || SharedString::from(label),
+                        move || (ui.natural_stand_strength.get() - strength).abs() < 0.001,
+                        move || {
+                            c.set_natural_stand_strength(strength);
+                            ui.natural_stand_strength.set(strength);
+                        },
+                    ).flex_1().py(px(5.0))
+                }),
+            )),
         )
         .child(
             l2d_card("画布背景").child(

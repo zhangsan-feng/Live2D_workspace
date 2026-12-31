@@ -40,11 +40,16 @@ pub fn tool_schemas() -> Vec<Value> {
                             "rotate", "limits", "dynamics", "set_anchor", "set_spring",
                             "set_driver", "set_suppress_physics3", "bind", "unbind", "auto_weight",
                             "batch_bind", "batch_unbind", "set_ik", "remove_ik",
-                            "add_collider", "set_collider", "remove_collider"
+                            "add_collider", "set_collider", "remove_collider",
+                            "set_evaluation_mode", "set_evaluation", "set_vertex_skin"
                         ]
                     },
                     "model_revision": {"type": "integer", "minimum": 0},
-                    "tree_revision": {"type": "integer", "minimum": 0}
+                    "tree_revision": {"type": "integer", "minimum": 0},
+                    "mode": {"type": "string", "enum": ["legacy", "generic"]},
+                    "evaluation": {"type": "object", "description": "SP2D mode, ordered constraints, driver ranges, idle channels, wind and gravity direction"},
+                    "layer": {"type": "string"},
+                    "vertices": {"type": ["object", "null"], "description": "Exact mesh-local binding with vertex_count and sorted bindings; null removes it"}
                 },
                 "required": ["action"]
             }
@@ -180,6 +185,12 @@ fn resolve_target_layers(
 fn build_edit(snap: &SkeletonEditorSnapshot, args: &Value) -> Result<SkeletonEdit, String> {
     let action = req_str(args, "action")?;
     match action {
+        "set_evaluation_mode" => Ok(SkeletonEdit::SetEvaluationMode(serde_json::from_value(args.get("mode").cloned().ok_or("Missing mode")?).map_err(|e|e.to_string())?)),
+        "set_evaluation" => Ok(SkeletonEdit::SetEvaluation(serde_json::from_value(args.get("evaluation").cloned().ok_or("Missing evaluation")?).map_err(|e|e.to_string())?)),
+        "set_vertex_skin" => Ok(SkeletonEdit::SetVertexSkin {
+            layer: req_str(args,"layer")?.to_owned(),
+            vertices: serde_json::from_value(args.get("vertices").cloned().ok_or("Missing vertices")?).map_err(|e|e.to_string())?,
+        }),
         "add_bone" => Ok(SkeletonEdit::AddBone {
             parent: opt_usize(args, "parent")?,
             head: req_point(args, "head")?,
@@ -394,6 +405,7 @@ pub fn dispatch(
                 "bones": bones,
                 "ik": snap.rig.ik,
                 "colliders": snap.rig.colliders,
+                "evaluation": snap.rig.evaluation,
                 "bound_layers": bound_layers,
                 "layer_count": snap.layers.len(),
                 "groups": groups,

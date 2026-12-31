@@ -146,6 +146,9 @@ impl PetOutputSource {
 /// State specific to the native 2D Live2D rendering & animation runtime.
 #[derive(Debug, Clone)]
 pub struct Live2DSceneState {
+    pub layer_tree: std::sync::Arc<crate::live2d::layer_tree::LayerTree2D>,
+    pub layer_tree_revision: u64,
+    pub node_animation: crate::live2d::layer_tree::NodeAnimationPlayback,
     pub bones: std::sync::Arc<crate::live2d::bones::BoneRig>,
     pub legacy_bone_revision: u64,
     pub bone_pose: crate::live2d::bones::BonePose,
@@ -155,6 +158,7 @@ pub struct Live2DSceneState {
     pub skeleton_driven: std::sync::Arc<crate::live2d::skeleton2d::SkeletonPose>,
     pub skeleton_pose: std::sync::Arc<crate::live2d::skeleton2d::SkeletonPose>,
     pub tracking_mode: Live2DTrackingMode,
+    pub natural_stand: crate::live2d::params::NaturalStandMotion,
     pub input_owner: Live2DInputOwner,
     /// Evaluated Live2D parameter snapshot consumed by the 2D deformer/renderer.
     pub params: Live2DParams,
@@ -166,6 +170,8 @@ pub struct Live2DSceneState {
     pub active_motion_index: usize,
     pub motion_request: u64,
     pub motion_clock: [f32; 2],
+    pub motion_seek: Option<f32>,
+    pub motion_loop_override: Option<bool>,
     pub motion_playing: bool,
     pub motion_speed: f32,
     pub show_wireframe: bool,
@@ -193,6 +199,9 @@ pub struct Live2DSceneState {
 impl Default for Live2DSceneState {
     fn default() -> Self {
         Self {
+            layer_tree: Default::default(),
+            layer_tree_revision: 0,
+            node_animation: Default::default(),
             bones: Default::default(),
             legacy_bone_revision: 0,
             bone_pose: Default::default(),
@@ -201,7 +210,8 @@ impl Default for Live2DSceneState {
             skeleton_authored: Default::default(),
             skeleton_driven: Default::default(),
             skeleton_pose: Default::default(),
-            tracking_mode: Live2DTrackingMode::Cursor,
+            tracking_mode: Live2DTrackingMode::default(),
+            natural_stand: Default::default(),
             input_owner: Live2DInputOwner::Studio,
             params: Live2DParams::default(),
             manual_params: Live2DParams::default(),
@@ -211,6 +221,8 @@ impl Default for Live2DSceneState {
             active_motion_index: 0,
             motion_request: 0,
             motion_clock: [0.; 2],
+            motion_seek: None,
+            motion_loop_override: None,
             motion_playing: true,
             motion_speed: 1.0,
             show_wireframe: false,

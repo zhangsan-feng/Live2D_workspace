@@ -18,8 +18,8 @@ pub fn tools() -> Value {
         json!({"name":"motion_set","description":"Select a motion for the active model","inputSchema":{"type":"object","properties":{"index":{"type":"integer","minimum":0},"model_revision":{"type":"integer","minimum":0}},"required":["index"]}}),
         json!({"name":"tracking_settings_set","description":"Update pose hold, mirror, eye compensation, smoothing and sensitivity settings","inputSchema":{"type":"object","properties":{"hold_pose":{"type":"boolean"},"mirror":{"type":"boolean"},"eye_compensation":{"type":"boolean"},"smoothing":{"type":"number"},"pose_fps_limit":{"type":"integer","minimum":5,"maximum":120},"head_sensitivity":{"type":"number"},"eye_sensitivity":{"type":"number"},"mouth_sensitivity":{"type":"number"}},"additionalProperties":false}}),
         json!({"name":"tracking_calibrate","description":"Calibrate the current live pose or reset calibration","inputSchema":{"type":"object","properties":{"reset":{"type":"boolean"}}}}),
-        json!({"name":"parameter_undo","description":"Undo one parameter editing transaction","inputSchema":{"type":"object","properties":{}}}),
-        json!({"name":"parameter_redo","description":"Redo one parameter editing transaction","inputSchema":{"type":"object","properties":{}}}),
+        json!({"name":"parameter_undo","description":"Undo the latest 2D node, skeleton or parameter edit","inputSchema":{"type":"object","properties":{}}}),
+        json!({"name":"parameter_redo","description":"Redo the latest undone 2D node, skeleton or parameter edit","inputSchema":{"type":"object","properties":{}}}),
         json!({"name":"pose_submit","description":"Submit OpenPose BODY_25/Face70 JSON or normalized Live2D parameters while in Pose mode","inputSchema":{"type":"object","properties":{"openpose":{"type":"object"},"parameters":{"type":"object","additionalProperties":{"type":"number"}},"model_revision":{"type":"integer","minimum":0}},"oneOf":[{"required":["openpose"]},{"required":["parameters"]}]}}),
     ];
     list.extend(crate::skeleton2d::tool_schemas());
@@ -136,8 +136,8 @@ pub fn dispatch(controller: &AppController, name: &str, args: Value) -> Result<V
             }
             Ok(json!({"ok":true}))
         }
-        "parameter_undo" => Ok(json!({"changed":controller.undo_parameter_edit()})),
-        "parameter_redo" => Ok(json!({"changed":controller.redo_parameter_edit()})),
+        "parameter_undo" => Ok(json!({"changed":controller.undo_edit()})),
+        "parameter_redo" => Ok(json!({"changed":controller.redo_edit()})),
         "pose_submit" => {
             let params = match (args.get("openpose"), args.get("parameters")) {
                 (Some(frame), None) => serde_json::from_value::<OpenPoseFrame>(frame.clone())

@@ -2,10 +2,14 @@
 //! `avatar-render-engine`, and `avatar-render-pipeline` behind a thread-safe controller.
 
 mod bones2d;
+mod layer_tree;
+mod node_animation;
+pub use layer_tree::{LayerTreeEdit, LayerTreeSnapshot};
 mod skeleton2d;
 pub use skeleton2d::{SkeletonEdit, SkeletonEditorSnapshot};
 mod camera;
 pub use bones2d::BoneEdit;
+mod edit_history;
 mod input;
 mod obs;
 mod parameter_edits;
@@ -13,6 +17,7 @@ mod pose_activity;
 pub use parameter_edits::ParameterEdit;
 mod live2d_controls;
 mod live2d_load;
+pub mod motion_timeline;
 pub use live2d_load::Live2DLoadTicket;
 mod motion3d;
 mod motion_edit3d;
@@ -83,8 +88,7 @@ pub enum Live2DCameraPreset {
 pub struct AppController {
     scene: SharedSceneHandle,
     animation: Arc<Mutex<SharedAnimationState>>,
-    parameter_history:
-        Arc<Mutex<avatar_editor::external::EditHistory<parameter_edits::ParameterState>>>,
+    edit_history: Arc<Mutex<avatar_editor::external::EditHistory<edit_history::AuthoringState>>>,
     edit_sequence: Arc<std::sync::atomic::AtomicU64>,
     skeleton_edit_gate: Arc<Mutex<()>>,
     events: Arc<crate::event_bus::EventBus>,
@@ -117,7 +121,7 @@ impl AppController {
         Self {
             scene: Arc::new(Mutex::new(SceneState::default())),
             animation,
-            parameter_history: Default::default(),
+            edit_history: Default::default(),
             edit_sequence: Default::default(),
             skeleton_edit_gate: Default::default(),
             events: Default::default(),

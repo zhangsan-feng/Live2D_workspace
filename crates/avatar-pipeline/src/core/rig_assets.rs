@@ -33,7 +33,8 @@ impl AppController {
             .unwrap_or_else(|_| rig.source_path.clone());
         let model_name = rig.manifest.display_name.clone();
         let (bones, skeleton) = super::bones2d::load(&source_path, &rig.manifest.parts);
-        let skeleton = if skeleton.bones.is_empty()
+        let mut skeleton = if skeleton.bones.is_empty()
+            && !skeleton.evaluation.generic()
             && bones.is_empty()
             && rig.manifest.parts.iter().any(|p| {
                 matches!(p.id.as_str(), "arm_L" | "arm_R")
@@ -43,6 +44,12 @@ impl AppController {
         } else {
             skeleton
         };
+        let layer_tree = std::sync::Arc::new(super::node_animation::load(
+            &source_path,
+            avatar_core::live2d::layer_tree::import_from_manifest(&rig.manifest, &skeleton),
+            &skeleton,
+        ));
+        avatar_core::live2d::layer_tree::sync_tree_skeleton_bindings(&layer_tree, &mut skeleton);
         let skeleton_pose =
             std::sync::Arc::new(avatar_animation::skeleton2d::evaluate_ik(&skeleton));
 
@@ -61,6 +68,9 @@ impl AppController {
         {
             scene.hidden_layers.clear();
             scene.live2d.model_name = model_name;
+            scene.live2d.layer_tree = layer_tree;
+            scene.live2d.layer_tree_revision = 0;
+            scene.live2d.node_animation = Default::default();
             scene.live2d.bones = std::sync::Arc::new(bones);
             scene.live2d.legacy_bone_revision = 0;
             scene.live2d.bone_pose.clear();
@@ -72,11 +82,16 @@ impl AppController {
             scene.live2d.model_revision = scene.live2d.model_revision.wrapping_add(1);
             scene.live2d.input.reset_tracking();
             scene.live2d.pointer_active = false;
-            self.clear_parameter_history();
+            self.clear_edit_history();
             scene.live2d.active_motion_index = 0;
             scene.live2d.motion_clock = [0.; 2];
+            scene.live2d.motion_seek = None;
+            scene.live2d.motion_loop_override = None;
             scene.live2d.manual_params = Default::default();
             scene.live2d.params = Default::default();
+            let tree = scene.live2d.layer_tree.clone();
+            tree.initialize_parameters(&mut scene.live2d.manual_params);
+            tree.initialize_parameters(&mut scene.live2d.params);
             scene.live2d.active_expression = "default".into();
             scene.live2d.active_vowel = None;
             scene.live2d.elapsed_sec = 0.0;
@@ -109,6 +124,9 @@ impl AppController {
         {
             scene.hidden_layers.clear();
             scene.live2d.model_name.clear();
+            scene.live2d.layer_tree = Default::default();
+            scene.live2d.layer_tree_revision = 0;
+            scene.live2d.node_animation = Default::default();
             scene.live2d.bones = Default::default();
             scene.live2d.legacy_bone_revision = 0;
             scene.live2d.bone_pose.clear();
@@ -120,7 +138,7 @@ impl AppController {
             scene.live2d.model_revision = scene.live2d.model_revision.wrapping_add(1);
             scene.live2d.input.reset_tracking();
             scene.live2d.pointer_active = false;
-            self.clear_parameter_history();
+            self.clear_edit_history();
             scene.live2d.active_fx.clear();
             scene.live2d.manual_params = Default::default();
             scene.live2d.params = Default::default();
@@ -130,6 +148,8 @@ impl AppController {
             scene.live2d.hand_gesture_r = None;
             scene.live2d.active_motion_index = 0;
             scene.live2d.motion_clock = [0.; 2];
+            scene.live2d.motion_seek = None;
+            scene.live2d.motion_loop_override = None;
             scene.zoom = 1.0;
             scene.offset = [0.0, 0.0];
         }

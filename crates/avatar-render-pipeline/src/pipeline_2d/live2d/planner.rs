@@ -120,6 +120,8 @@ pub(crate) fn plan_frame(
                 item.cheek_blush,
             ],
             shadow_col: [0.0; 4],
+            multiply: item.color.multiply_uniform(),
+            screen: item.color.screen_uniform(),
             flags: [0, use_clip, mask_layer, 0],
         });
         main_draws.push(PlannedDraw {
@@ -187,6 +189,8 @@ pub(crate) fn plan_frame(
                         offset_and_clip: [sh_off[0], sh_off[1], 0.0, 0.0],
                         fx0: [sh_alpha, 0.0, 0.0, 0.0],
                         shadow_col: [0.56, 0.36, 0.42, 0.0],
+                        multiply: [1.0;4],
+                        screen: [0.0;4],
                         flags: [3, 1, arm_layer, 0],
                     });
                     main_draws.push(PlannedDraw {
@@ -234,6 +238,8 @@ pub(crate) fn plan_frame(
                             frame.bangs_shadow_color[2],
                             0.0,
                         ],
+                        multiply: [1.0;4],
+                        screen: [0.0;4],
                         flags: [3, 1, face_layer, 0],
                     });
                     main_draws.push(PlannedDraw {
@@ -263,6 +269,8 @@ pub(crate) fn plan_frame(
                         offset_and_clip: [0.0; 4],
                         fx0: [fi.opacity, 0.0, 0.0, 0.0],
                         shadow_col: [0.0; 4],
+                        multiply: [1.0;4],
+                        screen: [0.0;4],
                         flags: [6, 0, 0, 0],
                     });
                     fringe_draws.push(PlannedDraw {
@@ -323,6 +331,8 @@ pub(crate) fn plan_frame(
                 offset_and_clip: [0.0; 4],
                 fx0: [0.42, 0.0, 0.0, 0.0],
                 shadow_col: [0.22, 0.85, 1.0, 0.0],
+                multiply: [1.0;4],
+                screen: [0.0;4],
                 flags: [1, 0, 0, 0],
             });
             main_draws.push(PlannedDraw {
@@ -368,6 +378,8 @@ fn get_or_add_part_mask(
         offset_and_clip: [0.0; 4],
         fx0: [1.0, 0.0, 0.0, 0.0],
         shadow_col: [0.0, 0.0, 0.0, cutoff],
+        multiply: [1.0;4],
+        screen: [0.0;4],
         flags: [4, 0, 0, 0],
     });
     mask_layers.push(MaskLayerPlan {
@@ -406,6 +418,8 @@ fn push_over_fringe_draws(
                     offset_and_clip: [0.0; 4],
                     fx0: [a, 0.0, 0.0, 0.0],
                     shadow_col: [0.0; 4],
+                    multiply: it.color.multiply_uniform(),
+                    screen: it.color.screen_uniform(),
                     flags: [0, 1, mask_layer, 0],
                 });
                 main_draws.push(PlannedDraw {

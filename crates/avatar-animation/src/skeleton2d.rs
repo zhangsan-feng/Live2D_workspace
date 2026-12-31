@@ -3,9 +3,11 @@ use avatar_core::live2d::{params::Live2DParams, skeleton2d::*};
 
 mod arm_constraints;
 mod arm_ik;
+mod constraints;
 mod front_arm;
 mod spring_driver;
 pub use front_arm::project_front_arms;
+pub use constraints::{solve_stage, solve_stage_with_physics};
 pub use spring_driver::SkeletonDriverRuntime;
 
 /// Layers Live2D parameter-driven bone transforms atop an authored FK/IK pose.
@@ -16,6 +18,12 @@ pub fn evaluate_driven_pose(
     params: &Live2DParams,
     out: &mut SkeletonPose,
 ) -> bool {
+    if rig.evaluation.generic() {
+        let mut filtered = params.clone();
+        return SkeletonDriverRuntime::default().evaluate(
+            &std::sync::Arc::new(rig.clone()), authored, params, 0.0, out, &mut filtered,
+        );
+    }
     if !rig.has_param_drivers() || authored.len() != rig.bones.len() {
         return false;
     }
@@ -61,6 +69,13 @@ pub fn evaluate_ik(rig: &SkeletonRig) -> SkeletonPose {
     let mut angles: Vec<_> = rig.bones.iter().map(|b| b.rotation).collect();
     let mut pose = Vec::with_capacity(rig.bones.len());
     forward(rig, &angles, &mut pose);
+    if rig.evaluation.generic() {
+        let params = Live2DParams::default();
+        let inputs = RigAnimationInputs::default();
+        solve_stage(rig, &params, &inputs, ConstraintStage::BeforePhysics, &mut pose);
+        solve_stage(rig, &params, &inputs, ConstraintStage::AfterPhysics, &mut pose);
+        return pose;
+    }
     // Iterate all targets together so a shared ancestor is not permanently owned by one target.
     for iteration in 0..20 {
         let mut largest: f32 = 0.0;

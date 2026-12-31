@@ -13,9 +13,11 @@ pub struct Live2DRuntimeDriver {
     physics: Live2DPhysicsEngine,
     profile: avatar_physics::live2d::rebound::ReboundProfile,
     last_time: Option<f32>,
+    last_node_time: Option<f32>,
     rebound: crate::rebound::PoseRebound,
     bone_physics: avatar_physics::bones2d::BonePhysics,
     skeleton_physics: avatar_physics::skeleton2d::SkeletonPhysics,
+    zipzi_physics: avatar_physics::skeleton2d::ZipziPhysicsRuntime,
     skeleton_driver: crate::skeleton2d::SkeletonDriverRuntime,
     filtered_skeleton_params: Live2DParams,
     driven_skeleton_pose: avatar_core::live2d::skeleton2d::SkeletonPose,
@@ -33,9 +35,12 @@ pub struct Live2DRuntimeDriver {
     smooth_idle_x: f32,
     smooth_idle_y: f32,
     smooth_idle_head_z: f32,
+    last_pointer_pos: Option<[f32; 2]>,
+    pointer_idle_secs: f32,
     last_motion_idx: usize,
     last_request: u64,
     last_mode: Live2DTrackingMode,
+    natural_stand_elapsed: f32,
     pose: crate::pose::PoseRuntime,
 }
 
@@ -47,9 +52,11 @@ impl Live2DRuntimeDriver {
             physics: Live2DPhysicsEngine::new(),
             profile: Default::default(),
             last_time: None,
+            last_node_time: None,
             rebound: Default::default(),
             bone_physics: Default::default(),
             skeleton_physics: Default::default(),
+            zipzi_physics: Default::default(),
             skeleton_driver: crate::skeleton2d::SkeletonDriverRuntime::with_pose_filter(),
             filtered_skeleton_params: Live2DParams::default(),
             driven_skeleton_pose: Vec::new(),
@@ -68,8 +75,11 @@ impl Live2DRuntimeDriver {
             smooth_idle_x: 0.0,
             smooth_idle_y: 0.0,
             smooth_idle_head_z: 0.0,
+            last_pointer_pos: None,
+            pointer_idle_secs: 0.0,
             last_motion_idx: 0,
-            last_mode: Live2DTrackingMode::Cursor,
+            last_mode: Live2DTrackingMode::default(),
+            natural_stand_elapsed: 0.0,
             pose: Default::default(),
         }
     }
@@ -83,7 +93,9 @@ impl Live2DRuntimeDriver {
         self.rebound.reset();
         self.bone_physics = Default::default();
         self.skeleton_physics = Default::default();
+        self.zipzi_physics.reset();
         self.skeleton_driver.reset();
+        self.last_node_time = None;
         self.pose = Default::default();
         self.smooth_ptr_x = 0.0;
         self.smooth_ptr_y = 0.0;
@@ -95,6 +107,9 @@ impl Live2DRuntimeDriver {
         self.smooth_idle_x = 0.0;
         self.smooth_idle_y = 0.0;
         self.smooth_idle_head_z = 0.0;
+        self.last_pointer_pos = None;
+        self.pointer_idle_secs = 0.0;
+        self.natural_stand_elapsed = 0.0;
         if let Some(meta) = &guard.runtime_meta {
             self.physics
                 .set_chains(meta.physics.as_deref(), meta.physics_fps);
@@ -122,7 +137,10 @@ impl Live2DRuntimeDriver {
     pub fn step(&mut self, dt_secs: f32, scene: &mut SceneState) {
         self.sync_from_slot();
 
-        let dt = dt_secs.clamp(0.0, 0.1);
+        let mode = scene.live2d.tracking_mode;
+        let still = mode == Live2DTrackingMode::Still;
+        let auto_idle = mode.natural_idle(scene.auto_idle);
+        let dt = if still { 0.0 } else { dt_secs.clamp(0.0, 0.1) };
         let jumped = self
             .last_time
             .is_some_and(|last| last != scene.live2d.elapsed_sec)
@@ -132,23 +150,58 @@ impl Live2DRuntimeDriver {
             self.rebound.reset();
         }
         scene.live2d.elapsed_sec += dt;
+        let duration = scene.live2d.layer_tree.animation_duration();
+        let generic = scene.live2d.skeleton.evaluation.generic();
+        let seeked = self.last_node_time.is_some_and(|t| (t-scene.live2d.node_animation.time).abs()>1e-4);
+        if still {
+            scene.live2d.node_animation.playing = false;
+        }
+        scene.live2d.node_animation.tick(dt, duration);
+        let looped = self.last_node_time.is_some_and(|t| scene.live2d.node_animation.time+1e-4<t);
+        self.last_node_time = Some(scene.live2d.node_animation.time);
+        if generic && (seeked || looped || jumped) {
+            self.skeleton_physics = Default::default();
+            self.zipzi_physics.reset();
+            self.skeleton_driver.reset();
+        }
         self.last_time = Some(scene.live2d.elapsed_sec);
         let t = scene.live2d.elapsed_sec;
 
         // Sync motion selection & playback speed from UI state.
-        let mode = scene.live2d.tracking_mode;
         let mut phys_cfg = scene.live2d.physics.clone();
-        phys_cfg.enabled = scene.enable_physics && phys_cfg.enabled;
-        let simulate = phys_cfg.enabled && mode != Live2DTrackingMode::Manual;
+        phys_cfg.enabled = !still && scene.enable_physics && phys_cfg.enabled;
+        if still {
+            phys_cfg.breath_enabled = false;
+            phys_cfg.auto_blink = false;
+            phys_cfg.led_pulse = false;
+        }
+        let simulate = phys_cfg.enabled && (!mode.is_manual_pose() || auto_idle);
         let paused = mode == Live2DTrackingMode::Demo && !scene.live2d.motion_playing;
         if dt_secs > 0.2 || !simulate {
             self.rebound.reset();
         }
         let changed_mode = mode != self.last_mode;
         if changed_mode {
+            self.natural_stand_elapsed = 0.0;
             self.physics.reset();
             self.rebound.reset();
             self.pose = Default::default();
+            self.last_pointer_pos = None;
+            self.pointer_idle_secs = 0.0;
+            if matches!(mode, Live2DTrackingMode::NaturalStand | Live2DTrackingMode::Still)
+                || self.last_mode == Live2DTrackingMode::Still
+            {
+                self.smooth_ptr_x = 0.0;
+                self.smooth_ptr_y = 0.0;
+                self.smooth_body_x = 0.0;
+                self.smooth_body_y = 0.0;
+                self.smooth_eye_x = 0.0;
+                self.smooth_eye_y = 0.0;
+                self.smooth_idle_z = 0.0;
+                self.smooth_idle_x = 0.0;
+                self.smooth_idle_y = 0.0;
+                self.smooth_idle_head_z = 0.0;
+            }
             self.last_mode = mode;
         }
         let new_motion = mode == Live2DTrackingMode::Demo
@@ -164,12 +217,24 @@ impl Live2DRuntimeDriver {
                 .select_clip(idx, Some(&scene.live2d.params));
             self.last_motion_idx = idx;
         }
+        let clip_seek = if mode == Live2DTrackingMode::Demo { scene.live2d.motion_seek.take() } else { None };
+        if let Some(time) = clip_seek {
+            self.motion_player.seek(time);
+            self.physics.reset();
+            self.rebound.reset();
+            self.skeleton_physics = Default::default();
+            self.zipzi_physics.reset();
+            self.skeleton_driver.reset();
+        }
+        self.motion_player.set_loop_override(scene.live2d.motion_loop_override);
         self.motion_player.set_speed(scene.live2d.motion_speed);
         self.motion_player.set_playing(scene.live2d.motion_playing);
 
         let mut next = scene.live2d.manual_params.clone();
-        let mut reset_layers = jumped || changed_mode || new_motion;
+        scene.live2d.layer_tree.initialize_parameters(&mut next);
+        let mut reset_layers = jumped || changed_mode || new_motion || clip_seek.is_some();
         let mut pointer_target = None;
+        let mut natural_node_offsets = None;
         let allow_auto_blink;
 
         match mode {
@@ -186,19 +251,54 @@ impl Live2DRuntimeDriver {
                 let idle_turn = (t * 0.46 + 0.4).sin() * 0.65 + (t * 0.89 + 2.1).sin() * 0.35;
                 let idle_bob = (t * 1.82).sin() * 0.55 + (t * 0.58 + 1.1).sin() * 0.45;
 
-                let target_x = if let Some(pointer) = pointer {
-                    pointer[0].clamp(-1.0, 1.0)
-                } else if scene.auto_idle {
-                    idle_turn * 0.30
+                // Spine Track-0 (autonomous idle) vs Track-1 (cursor look-at) mixing:
+                // when the cursor stops moving inside the window, smoothly yield back to
+                // organic idle breathing & sway instead of freezing the character.
+                let pointer_moved = match (pointer, self.last_pointer_pos) {
+                    (Some(cur), Some(prev)) => {
+                        (cur[0] - prev[0]).abs() + (cur[1] - prev[1]).abs() > 0.0025
+                    }
+                    (Some(_), None) => true,
+                    _ => false,
+                };
+                self.last_pointer_pos = pointer;
+                if pointer.is_none() {
+                    self.pointer_idle_secs = 4.0;
+                } else if pointer_moved {
+                    self.pointer_idle_secs = 0.0;
+                } else {
+                    self.pointer_idle_secs = (self.pointer_idle_secs + dt).min(6.0);
+                }
+                let cursor_weight = if pointer.is_some() {
+                    (1.0 - ((self.pointer_idle_secs - 1.4) / 2.2).clamp(0.0, 1.0))
+                        .max(if auto_idle { 0.25 } else { 1.0 })
                 } else {
                     0.0
                 };
-                let target_y = if let Some(pointer) = pointer {
-                    pointer[1].clamp(-1.0, 1.0)
-                } else if scene.auto_idle {
-                    (t * 0.41 + 0.6).sin() * 0.16
+                let idle_weight = if auto_idle {
+                    1.0 - cursor_weight * 0.55
                 } else {
                     0.0
+                };
+
+                let generic_owns_idle =
+                    generic && !scene.live2d.skeleton.evaluation.idle.is_empty();
+                let legacy_idle = auto_idle && !generic_owns_idle;
+                let idle_tx = if legacy_idle { idle_turn * 0.34 } else { 0.0 };
+                let idle_ty = if legacy_idle {
+                    (t * 0.41 + 0.6).sin() * 0.18
+                } else {
+                    0.0
+                };
+                let target_x = if let Some(pointer) = pointer {
+                    pointer[0].clamp(-1.0, 1.0) * cursor_weight + idle_tx * (1.0 - cursor_weight)
+                } else {
+                    idle_tx
+                };
+                let target_y = if let Some(pointer) = pointer {
+                    pointer[1].clamp(-1.0, 1.0) * cursor_weight + idle_ty * (1.0 - cursor_weight)
+                } else {
+                    idle_ty
                 };
                 // 3-tier Live2D follow-through: eyes snap first, head turns next,
                 // waist/hips lean smoothly behind with natural weight shift.
@@ -214,14 +314,15 @@ impl Live2DRuntimeDriver {
                 self.smooth_eye_x += ((target_x * 1.18).tanh() - self.smooth_eye_x) * eye_k;
                 self.smooth_eye_y += ((target_y * 1.18).tanh() - self.smooth_eye_y) * eye_k;
 
-                // Autonomous living body & hip sway (full amplitude while resting,
-                // gentler breathing/weight-shift cadence underneath active gaze follow).
-                let (raw_idle_z, raw_idle_x, raw_idle_y, raw_idle_hz) = if scene.auto_idle {
-                    if pointer.is_some() {
-                        (sway_wave * 2.0, idle_turn * 1.8, idle_bob * 1.2, sway_wave * 1.2)
-                    } else {
-                        (sway_wave * 4.8, idle_turn * 4.5, idle_bob * 2.2, sway_wave * 3.2)
-                    }
+                // Autonomous living body & hip sway (Spine Track-0 idle cadence, always
+                // alive underneath cursor follow and blooming to full range at rest).
+                let (raw_idle_z, raw_idle_x, raw_idle_y, raw_idle_hz) = if legacy_idle {
+                    (
+                        sway_wave * 7.8 * idle_weight,
+                        idle_turn * 7.2 * idle_weight,
+                        idle_bob * 3.8 * idle_weight,
+                        sway_wave * 5.2 * idle_weight,
+                    )
                 } else {
                     (0.0, 0.0, 0.0, 0.0)
                 };
@@ -291,27 +392,36 @@ impl Live2DRuntimeDriver {
                 next.set("ParamBodyAngleX", body_x);
                 next.set("ParamBodyAngleY", body_y);
                 next.set("ParamBodyAngleZ", body_z);
-                if scene.auto_idle {
-                    let breath_wave = (t * 1.15).sin();
+                if auto_idle && generic_owns_idle {
+                    scene
+                        .live2d
+                        .skeleton
+                        .evaluation
+                        .apply_idle_scaled(t, idle_weight, &mut next);
+                } else if auto_idle {
+                    // Keep idle arm/elbow sway strictly in the negative planar FK band
+                    // so arms sway smoothly without crossing sagittal forward-lift or
+                    // sprite-swap thresholds (`front_arm` / `arm_pose`).
+                    let breath_wave = (t * 1.45).sin();
                     let arm_r = (next.get("ParamArmR")
-                        + 0.045
-                        + (t * 0.68 + 0.3).sin() * 0.045
-                        + breath_wave * 0.02)
+                        - 0.08
+                        + (t * 0.72 + 0.3).sin() * 0.055
+                        + breath_wave * 0.020)
                         .clamp(-1.0, 1.0);
                     let arm_l = (next.get("ParamArmL")
-                        + 0.045
-                        + (t * 0.62 + 1.85).sin() * 0.045
-                        + breath_wave * 0.02)
+                        - 0.08
+                        + (t * 0.66 + 1.85).sin() * 0.055
+                        + breath_wave * 0.020)
                         .clamp(-1.0, 1.0);
                     let elbow_r =
-                        (next.get("ParamElbowR") + 0.08 + (t * 0.68 - 0.35).sin() * 0.055)
+                        (next.get("ParamElbowR") - 0.06 + (t * 0.72 - 0.45).sin() * 0.045)
                             .clamp(-1.0, 1.0);
-                    let elbow_l = (next.get("ParamElbowL") + 0.08 + (t * 0.62 + 1.2).sin() * 0.055)
+                    let elbow_l = (next.get("ParamElbowL") - 0.06 + (t * 0.66 + 1.1).sin() * 0.045)
                         .clamp(-1.0, 1.0);
                     let wrist_r =
-                        (next.get("ParamWristR") + (t * 0.85 + 0.5).sin() * 0.09).clamp(-1.0, 1.0);
+                        (next.get("ParamWristR") + (t * 0.88 + 0.5).sin() * 0.12).clamp(-1.0, 1.0);
                     let wrist_l =
-                        (next.get("ParamWristL") + (t * 0.81 + 2.1).sin() * 0.09).clamp(-1.0, 1.0);
+                        (next.get("ParamWristL") + (t * 0.84 + 2.1).sin() * 0.12).clamp(-1.0, 1.0);
                     next.set("ParamArmR", arm_r);
                     next.set("ParamArmL", arm_l);
                     next.set("ParamElbowR", elbow_r);
@@ -335,7 +445,8 @@ impl Live2DRuntimeDriver {
                 allow_auto_blink = [true; 2];
             }
             Live2DTrackingMode::Demo => {
-                let base = Live2DParams::default();
+                let mut base = Live2DParams::default();
+                scene.live2d.layer_tree.initialize_parameters(&mut base);
                 let previous = self.motion_player.elapsed_seconds();
                 next = self.motion_player.step(if paused { 0. } else { dt }, &base);
                 if self.motion_player.elapsed_seconds() < previous {
@@ -343,6 +454,7 @@ impl Live2DRuntimeDriver {
                     self.physics.on_motion_loop();
                     reset_layers = true;
                 }
+                scene.live2d.motion_playing = self.motion_player.is_playing();
                 scene.live2d.motion_clock = [
                     self.motion_player.elapsed_seconds(),
                     self.motion_player.active_clip().duration,
@@ -370,8 +482,95 @@ impl Live2DRuntimeDriver {
                 );
                 allow_auto_blink = [allowed; 2];
             }
-            Live2DTrackingMode::Manual => {
+            Live2DTrackingMode::Still => {
                 allow_auto_blink = [false; 2];
+            }
+            Live2DTrackingMode::NaturalStand => {
+                // Authored node parameters are the base pose, not a replacement for idle.
+                if duration > 0.0 {
+                    natural_node_offsets = Some(scene.live2d.layer_tree.animation_inputs(
+                        scene.live2d.node_animation.time, &mut next, &scene.live2d.skeleton,
+                    ));
+                }
+                self.natural_stand_elapsed += dt;
+                if scene.live2d.skeleton.evaluation.generic() {
+                    let idle = &scene.live2d.natural_stand;
+                    let fade=(self.natural_stand_elapsed/0.6).clamp(0.0,1.0);
+                    scene.live2d.skeleton.evaluation.apply_idle_scaled(self.natural_stand_elapsed*idle.speed.clamp(0.25,3.0),idle.strength*fade*fade*(3.0-2.0*fade), &mut next);
+                } else {
+                    scene.live2d.natural_stand.apply(self.natural_stand_elapsed, &mut next);
+                }
+                allow_auto_blink = [true; 2];
+            }
+            Live2DTrackingMode::Manual => {
+                if auto_idle && scene.live2d.skeleton.evaluation.generic() {
+                    scene.live2d.skeleton.evaluation.apply_idle(t, &mut next);
+                    allow_auto_blink = [scene.live2d.skeleton.evaluation.auto_blink.enabled; 2];
+                } else if auto_idle {
+                    // Pure Spine 2D autonomous idle mode (no cursor tracking):
+                    // organic breathing cadence, S-curve hip/waist sway, gentle head micro-motion,
+                    // and phase-staggered arm/elbow/wrist sway layered atop manual base params.
+                    let sway_wave = (t * 0.72).sin() * 0.72 + (t * 1.18 + 0.85).sin() * 0.28;
+                    let idle_turn = (t * 0.46 + 0.4).sin() * 0.65 + (t * 0.89 + 2.1).sin() * 0.35;
+                    let idle_bob = (t * 1.82).sin() * 0.55 + (t * 0.58 + 1.1).sin() * 0.45;
+                    let head_k = 1.0 - (-dt * 6.8).exp();
+                    let body_k = 1.0 - (-dt * 3.8).exp();
+                    self.smooth_idle_z += (sway_wave * 7.8 - self.smooth_idle_z) * body_k;
+                    self.smooth_idle_x += (idle_turn * 7.2 - self.smooth_idle_x) * body_k;
+                    self.smooth_idle_y += (idle_bob * 3.8 - self.smooth_idle_y) * body_k;
+                    self.smooth_idle_head_z += (sway_wave * 5.2 - self.smooth_idle_head_z) * head_k;
+                    self.smooth_ptr_x += (idle_turn * 0.34 - self.smooth_ptr_x) * head_k;
+                    self.smooth_ptr_y +=
+                        ((t * 0.41 + 0.6).sin() * 0.18 - self.smooth_ptr_y) * head_k;
+
+                    let ax = (next.get("ParamAngleX") + self.smooth_ptr_x * self.yaw_limit)
+                        .clamp(-30.0, 30.0);
+                    let ay =
+                        (next.get("ParamAngleY") - self.smooth_ptr_y * 16.0).clamp(-30.0, 30.0);
+                    let az = (next.get("ParamAngleZ") + self.smooth_idle_head_z).clamp(-30.0, 30.0);
+                    let bx = (next.get("ParamBodyAngleX") + self.smooth_idle_x).clamp(-15.0, 15.0);
+                    let by = (next.get("ParamBodyAngleY") + self.smooth_idle_y).clamp(-10.0, 10.0);
+                    let bz = (next.get("ParamBodyAngleZ") + self.smooth_idle_z).clamp(-12.0, 12.0);
+                    next.set("ParamAngleX", ax);
+                    next.set("ParamAngleY", ay);
+                    next.set("ParamAngleZ", az);
+                    next.set("ParamBodyAngleX", bx);
+                    next.set("ParamBodyAngleY", by);
+                    next.set("ParamBodyAngleZ", bz);
+
+                    // Keep idle arm/elbow sway strictly in the negative planar FK band
+                    // so arms sway smoothly without crossing sagittal forward-lift or
+                    // sprite-swap thresholds (`front_arm` / `arm_pose`).
+                    let breath_wave = (t * 1.45).sin();
+                    let arm_r = (next.get("ParamArmR")
+                        - 0.08
+                        + (t * 0.72 + 0.3).sin() * 0.055
+                        + breath_wave * 0.020)
+                        .clamp(-1.0, 1.0);
+                    let arm_l = (next.get("ParamArmL")
+                        - 0.08
+                        + (t * 0.66 + 1.85).sin() * 0.055
+                        + breath_wave * 0.020)
+                        .clamp(-1.0, 1.0);
+                    let elbow_r =
+                        (next.get("ParamElbowR") - 0.06 + (t * 0.72 - 0.45).sin() * 0.045)
+                            .clamp(-1.0, 1.0);
+                    let elbow_l = (next.get("ParamElbowL") - 0.06 + (t * 0.66 + 1.1).sin() * 0.045)
+                        .clamp(-1.0, 1.0);
+                    let wrist_r =
+                        (next.get("ParamWristR") + (t * 0.88 + 0.5).sin() * 0.12).clamp(-1.0, 1.0);
+                    let wrist_l =
+                        (next.get("ParamWristL") + (t * 0.84 + 2.1).sin() * 0.12).clamp(-1.0, 1.0);
+                    next.set("ParamArmR", arm_r);
+                    next.set("ParamArmL", arm_l);
+                    next.set("ParamElbowR", elbow_r);
+                    next.set("ParamElbowL", elbow_l);
+                    next.set("ParamWristR", wrist_r);
+                    next.set("ParamWristL", wrist_l);
+                    allow_auto_blink = [true; 2];
+                } else {
+                    allow_auto_blink = [false; 2];
+                }
             }
         }
 
@@ -383,7 +582,8 @@ impl Live2DRuntimeDriver {
         }
 
         // Hair, skeleton and renderer consume a single simulated pose.
-        if simulate {
+        let hybrid_25d = generic && scene.live2d.skeleton.evaluation.volumetric_25d;
+        if simulate && (!generic || hybrid_25d) {
             self.rebound.set_profile(self.profile);
             self.rebound.apply(
                 &mut next,
@@ -395,10 +595,29 @@ impl Live2DRuntimeDriver {
         if self.face_turn.camera_input {
             self.face_turn.camera_to_neck(&mut next);
         }
+        // Node parameter tracks overlay the already mixed tracking/motion input;
+        // secondary physics and parameter-driven FK consume the same final values.
+        let node_bone_offsets = if let Some(offsets) = natural_node_offsets {
+            offsets
+        } else if duration > 0.0 {
+            scene.live2d.layer_tree.animation_inputs(scene.live2d.node_animation.time,&mut next,&scene.live2d.skeleton)
+        } else { Default::default() };
         next.reset_layers = reset_layers;
-        self.physics.set_head_turn(scene.live2d.head9axis_enabled);
-        self.physics
-            .update(dt, &mut next, &phys_cfg, allow_auto_blink);
+        if !generic || hybrid_25d || scene.live2d.skeleton.evaluation.parameter_physics {
+            self.physics.set_head_turn(scene.live2d.head9axis_enabled);
+            self.physics.update(dt, &mut next, &phys_cfg, allow_auto_blink);
+        } else if phys_cfg.auto_blink && scene.live2d.skeleton.evaluation.auto_blink.enabled {
+            let blink_cfg = &scene.live2d.skeleton.evaluation.auto_blink;
+            let factors = blink_cfg.sample_factors(t);
+            if allow_auto_blink[0] && factors[0] < 1.0 {
+                let v = next.get(&blink_cfg.left_param);
+                next.set(&blink_cfg.left_param, v * factors[0]);
+            }
+            if allow_auto_blink[1] && factors[1] < 1.0 {
+                let v = next.get(&blink_cfg.right_param);
+                next.set(&blink_cfg.right_param, v * factors[1]);
+            }
+        }
 
         self.bone_physics.step(
             &scene.live2d.bones,
@@ -427,11 +646,12 @@ impl Live2DRuntimeDriver {
             body_shift: [bpx * 65.0 + bx * 1.6, -bpy * 55.0 - (breath - 0.5) * 10.0],
             breath,
         };
-        let driven = self.skeleton_driver.evaluate(
+        let driven = self.skeleton_driver.evaluate_with_animation(
             &skeleton.skeleton,
             &skeleton.skeleton_authored,
             &next,
-            dt,
+            &node_bone_offsets,
+            if phys_cfg.enabled && !paused && !(generic && seeked) { dt } else { 0.0 },
             &mut self.driven_skeleton_pose,
             &mut self.filtered_skeleton_params,
         );
@@ -447,10 +667,11 @@ impl Live2DRuntimeDriver {
             }
             skeleton.skeleton_authored.as_slice()
         };
+        let sim_dt = if generic && (seeked || paused) { 0.0 } else { dt };
         let simulated = self.skeleton_physics.step_with_motion(
             &skeleton.skeleton,
             base_pose,
-            dt,
+            sim_dt,
             motion,
             phys_cfg.enabled,
         );
@@ -458,12 +679,37 @@ impl Live2DRuntimeDriver {
             let live = simulated.map_or(base_pose, |pose| pose.as_slice());
             self.projected_skeleton_pose.clear();
             self.projected_skeleton_pose.extend_from_slice(live);
-            crate::skeleton2d::project_front_arms(
+            if skeleton.skeleton.evaluation.generic() {
+                if !phys_cfg.enabled {
+                    self.zipzi_physics.reset();
+                } else {
+                    self.zipzi_physics.advance_clock(sim_dt);
+                }
+                let run_phys = phys_cfg.enabled && !paused && !seeked;
+                crate::skeleton2d::solve_stage_with_physics(
+                    &skeleton.skeleton,
+                    &next,
+                    &node_bone_offsets,
+                    avatar_core::live2d::skeleton2d::ConstraintStage::Physics,
+                    &mut self.projected_skeleton_pose,
+                    Some(&mut self.zipzi_physics),
+                    run_phys,
+                );
+                crate::skeleton2d::solve_stage_with_physics(
+                    &skeleton.skeleton,
+                    &next,
+                    &node_bone_offsets,
+                    avatar_core::live2d::skeleton2d::ConstraintStage::AfterPhysics,
+                    &mut self.projected_skeleton_pose,
+                    Some(&mut self.zipzi_physics),
+                    run_phys,
+                );
+            } else { crate::skeleton2d::project_front_arms(
                 &skeleton.skeleton,
                 &skeleton.skeleton_authored,
                 &self.filtered_skeleton_params,
                 &mut self.projected_skeleton_pose,
-            );
+            ); }
             if skeleton.skeleton_pose.as_ref() != &self.projected_skeleton_pose {
                 std::sync::Arc::make_mut(&mut skeleton.skeleton_pose)
                     .clone_from(&self.projected_skeleton_pose);

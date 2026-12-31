@@ -1,5 +1,5 @@
 //! Shared edit commands and independent, per-model skeleton configuration persistence.
-use super::AppController;
+use super::{AppController, edit_history::AuthoringState};
 use crate::PipelineTopic;
 use avatar_core::live2d::bones::BoneRig;
 use avatar_core::live2d::skeleton2d::SkeletonRig;
@@ -38,9 +38,18 @@ fn load_bundled_skeleton(
 ) -> Option<SkeletonRig> {
     let path = bundled_skeleton_path(source)?;
     let bytes = std::fs::read(&path).ok()?;
-    let mut skeleton = serde_json::from_slice::<SkeletonRig>(&bytes)
+    let mut skeleton = match serde_json::from_slice::<SkeletonRig>(&bytes)
         .or_else(|_| serde_json::from_slice::<SavedBones>(&bytes).map(|s| s.skeleton))
-        .ok()?;
+    {
+        Ok(s) => s,
+        Err(err) => {
+            log::warn!(
+                "Failed to parse bundled skeleton2d.json at {}: {err}",
+                path.display()
+            );
+            return None;
+        }
+    };
     skeleton
         .layers
         .retain(|id, _| parts.iter().any(|p| p.id == *id));
@@ -48,6 +57,13 @@ fn load_bundled_skeleton(
         log::warn!("Invalid bundled skeleton2d.json at {}", path.display());
         return None;
     }
+    log::info!(
+        "Loaded bundled skeleton2d.json: {} bones, {} constraints, mode={:?}, volumetric_25d={}",
+        skeleton.bones.len(),
+        skeleton.evaluation.constraints.len(),
+        skeleton.evaluation.mode,
+        skeleton.evaluation.volumetric_25d,
+    );
     Some(skeleton)
 }
 
@@ -83,13 +99,19 @@ pub(super) fn load(
     // Fall back to a portable package-level `skeleton2d.json` next to `rig.json`
     // when the user sidecar does not yet define a shared skeleton.
     if skeleton.bones.is_empty()
+        && !skeleton.evaluation.generic()
         && let Some(bundled) = load_bundled_skeleton(source, parts)
     {
         skeleton = bundled;
     }
     bindings.retain(|id, b| b.valid() && parts.iter().any(|p| p.id == *id));
-    avatar_core::live2d::skeleton2d::bind_hand_fingers(&mut skeleton, parts);
-    avatar_core::live2d::skeleton2d::bind_torso_drivers(&mut skeleton);
+    if !skeleton.evaluation.generic() {
+        avatar_core::live2d::skeleton2d::bind_hand_fingers(&mut skeleton, parts);
+        avatar_core::live2d::skeleton2d::ensure_leg_bones(&mut skeleton, parts);
+        avatar_core::live2d::skeleton2d::enrich_humanoid_bones(&mut skeleton, parts);
+        avatar_core::live2d::skeleton2d::bind_torso_drivers(&mut skeleton);
+        avatar_core::live2d::skeleton2d::bind_humanoid_motion(&mut skeleton);
+    }
     (bindings, skeleton)
 }
 
@@ -143,6 +165,7 @@ impl AppController {
         if current == edited.as_ref() {
             return Ok(false);
         }
+        let before = AuthoringState::capture(&scene);
         let binding = Arc::make_mut(&mut scene.live2d.bones);
         if let Some(b) = edited {
             binding.insert(layer.to_owned(), b);
@@ -151,6 +174,7 @@ impl AppController {
         }
         scene.live2d.bone_pose.remove(layer);
         scene.live2d.legacy_bone_revision = scene.live2d.legacy_bone_revision.wrapping_add(1);
+        self.record_authoring_edit(before, &scene, None);
         drop(scene);
         self.publish_events(&[PipelineTopic::Bones2D]);
         self.wake_gpu();

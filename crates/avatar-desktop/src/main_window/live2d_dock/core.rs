@@ -17,12 +17,15 @@ const MIN_PROPERTIES_HEIGHT: f32 = 200.0;
 pub enum Live2DResizeSplitter {
     RightDock,
     Library,
+    Timeline,
 }
 
 #[derive(Clone, Copy)]
 pub struct Live2DDockSignals {
     pub right_dock_width: Signal<f32>,
+    workspace_width: Signal<f32>,
     pub library_height: Signal<f32>,
+    pub timeline_height: Signal<f32>,
     library_fraction: Signal<f32>,
     pub library_expanded: Signal<bool>,
     pub active_resize: Signal<Option<Live2DResizeSplitter>>,
@@ -32,7 +35,9 @@ impl Live2DDockSignals {
     pub fn new() -> Self {
         Self {
             right_dock_width: signal(DEFAULT_RIGHT_DOCK_WIDTH),
+            workspace_width: signal(0.0),
             library_height: signal(0.0),
+            timeline_height: signal(165.0),
             library_fraction: signal(DEFAULT_LIBRARY_FRACTION),
             library_expanded: signal(true),
             active_resize: signal(None),
@@ -66,6 +71,13 @@ impl Live2DDockSignals {
                     self.right_dock_width.set(clamped);
                 }
             }
+            Live2DResizeSplitter::Timeline => {
+                let raw = workspace[1] - pos[1] - half - L2D_DOCK_GAP;
+                let h = clamp_timeline_height(raw, workspace[1]);
+                if (self.timeline_height.get() - h).abs() >= 0.5 {
+                    self.timeline_height.set(h);
+                }
+            }
             Live2DResizeSplitter::Library => {
                 let raw = pos[1] - (L2D_DOCK_GAP + half);
                 let clamped = clamp_library_height(raw, workspace[1]);
@@ -80,7 +92,19 @@ impl Live2DDockSignals {
         }
     }
 
+    /// Left-of-outliner inspector: prefer 310 px, shrink on narrow workspaces.
+    pub fn layer_editor_width(self) -> f32 {
+        let workspace = self.workspace_width.get();
+        if workspace <= 0.0 {
+            return 310.0;
+        }
+        (workspace - self.right_dock_width.get() - MIN_VIEWPORT_WIDTH - 16.0).clamp(260.0, 310.0)
+    }
+
     pub fn clamp_to_workspace(self, workspace: [f32; 2]) {
+        if workspace[0] > 0.0 && self.workspace_width.get() != workspace[0] {
+            self.workspace_width.set(workspace[0]);
+        }
         if workspace[0] > 0.0 {
             let w = clamp_right_dock_width(self.right_dock_width.get(), workspace[0]);
             if (self.right_dock_width.get() - w).abs() >= 0.5 {
@@ -88,6 +112,10 @@ impl Live2DDockSignals {
             }
         }
         if workspace[1] > 0.0 {
+            let timeline = clamp_timeline_height(self.timeline_height.get(), workspace[1]);
+            if (timeline - self.timeline_height.get()).abs() >= 0.5 {
+                self.timeline_height.set(timeline);
+            }
             let h = library_height_for_fraction(self.library_fraction.get(), workspace[1]);
             if (self.library_height.get() - h).abs() >= 0.5 {
                 self.library_height.set(h);
@@ -115,4 +143,9 @@ fn available_panel_height(workspace_h: f32) -> f32 {
 
 fn library_height_for_fraction(fraction: f32, workspace_h: f32) -> f32 {
     clamp_library_height(available_panel_height(workspace_h) * fraction, workspace_h)
+}
+
+pub fn clamp_timeline_height(raw: f32, height: f32) -> f32 {
+    let max = (height - 180.0).max(80.0);
+    raw.clamp(110.0f32.min(max), max)
 }

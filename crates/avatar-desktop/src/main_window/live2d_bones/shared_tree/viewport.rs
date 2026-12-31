@@ -130,8 +130,9 @@ pub(crate) fn overlay(controller: AppController, ui: WorkbenchSignals) -> impl I
                 EditMode::Tail => Some(project.screen(b.head)),
                 _ => None,
             });
+            let edit_snap = snap.clone();
             let commit = move |p: Point| {
-                commit_point(&target, &rig, id, collider, mode, filter_now, selected, p);
+                commit_point(&target, &edit_snap, id, collider, mode, filter_now, selected, p);
             };
             let release = commit.clone();
             let leave = commit.clone();

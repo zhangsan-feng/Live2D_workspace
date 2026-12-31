@@ -12,8 +12,8 @@ use avatar_core::Live2DTrackingMode;
 use nsh_core::prelude::*;
 
 use super::{
-    WorkbenchSignals, face_tracking, live2d_bones, live2d_inspector::Live2DInspectorTab,
-    live2d_inspector_tabs, live2d_layers_tab, live2d_parameters, live2d_sidebar, widgets::*,
+    WorkbenchSignals, face_tracking, live2d_inspector::Live2DInspectorTab, live2d_layers_tab,
+    live2d_sidebar, widgets::*,
 };
 use crate::core::AppController;
 
@@ -40,18 +40,20 @@ pub fn vertical_splitter(ui: WorkbenchSignals) -> impl IntoElement {
                 .h_full()
                 .rounded(px(1.0))
                 .bg(move || {
-                    rgb(if dock.active_resize.get() == Some(Live2DResizeSplitter::RightDock) {
-                        L2D_ACCENT
-                    } else {
-                        L2D_BG_SURFACE
-                    })
+                    rgb(
+                        if dock.active_resize.get() == Some(Live2DResizeSplitter::RightDock) {
+                            L2D_ACCENT
+                        } else {
+                            L2D_BG_SURFACE
+                        },
+                    )
                 })
                 .hover(|s| s.bg(rgb(L2D_ACCENT))),
         )
 }
 
 /// Horizontal draggable divider between the top Character Library and bottom Properties panel.
-fn horizontal_splitter(ui: WorkbenchSignals) -> impl IntoElement {
+pub fn horizontal_splitter(ui: WorkbenchSignals, splitter: Live2DResizeSplitter) -> impl IntoElement {
     let dock = ui.l2d_dock;
     view()
         .flex()
@@ -62,7 +64,7 @@ fn horizontal_splitter(ui: WorkbenchSignals) -> impl IntoElement {
         .justify_center()
         .cursor(Cursor::RowResize)
         .on_press_down(move |_: &PressEvent| {
-            dock.start_resize(Live2DResizeSplitter::Library);
+            dock.start_resize(splitter);
         })
         .child(
             view()
@@ -70,11 +72,13 @@ fn horizontal_splitter(ui: WorkbenchSignals) -> impl IntoElement {
                 .h(px(2.0))
                 .rounded(px(1.0))
                 .bg(move || {
-                    rgb(if dock.active_resize.get() == Some(Live2DResizeSplitter::Library) {
-                        L2D_ACCENT
-                    } else {
-                        L2D_BG_SURFACE
-                    })
+                    rgb(
+                        if dock.active_resize.get() == Some(splitter) {
+                            L2D_ACCENT
+                        } else {
+                            L2D_BG_SURFACE
+                        },
+                    )
                 })
                 .hover(|s| s.bg(rgb(L2D_ACCENT))),
         )
@@ -126,7 +130,7 @@ pub fn right_dock(controller: AppController, ui: WorkbenchSignals) -> impl IntoE
                     )
                     .child(when(
                         move || dock.library_expanded.get(),
-                        move || horizontal_splitter(ui),
+                        move || horizontal_splitter(ui, Live2DResizeSplitter::Library),
                     ))
                     .child(
                         dock_frame()
@@ -175,11 +179,7 @@ fn properties_panel(controller: AppController, ui: WorkbenchSignals) -> impl Int
     let crumb_ctrl = controller.clone();
     let vp_ctrl = controller.clone();
     let track_ctrl = controller.clone();
-    let bone_ctrl = controller.clone();
-    let params_ctrl = controller.clone();
     let layer_ctrl = controller.clone();
-    let phys_ctrl = controller.clone();
-    let motion_ctrl = controller.clone();
     let pet_ctrl = controller;
 
     view()
@@ -296,54 +296,46 @@ fn properties_panel(controller: AppController, ui: WorkbenchSignals) -> impl Int
                 .min_h(px(0.0))
                 .overflow_hidden()
                 .child(vertical_tab_rail(ui))
-                .child(
-                    scroll().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(
-                        view()
-                            .flex()
-                            .flex_col()
-                            .w_full()
-                            .p(px(10.0))
-                            .gap(px(10.0))
-                            .child(when(
-                                move || {
-                                    ui.live2d_inspector_tab.get() == Live2DInspectorTab::Viewport
-                                },
-                                move || viewport_tab::viewport_tab(vp_ctrl.clone(), ui),
-                            ))
-                            .child(when(
-                                move || {
-                                    ui.live2d_inspector_tab.get() == Live2DInspectorTab::Tracking
-                                },
-                                move || face_tracking::tracking_tab(track_ctrl.clone(), ui),
-                            ))
-                            .child(when(
-                                move || ui.live2d_inspector_tab.get() == Live2DInspectorTab::Bones,
-                                move || live2d_bones::tab(bone_ctrl.clone(), ui),
-                            ))
-                            .child(when(
-                                move || ui.live2d_inspector_tab.get() == Live2DInspectorTab::Params,
-                                move || live2d_parameters::params_tab(params_ctrl.clone(), ui),
-                            ))
-                            .child(when(
-                                move || ui.live2d_inspector_tab.get() == Live2DInspectorTab::Layers,
-                                move || live2d_layers_tab::layers_tab(layer_ctrl.clone(), ui),
-                            ))
-                            .child(when(
-                                move || {
-                                    ui.live2d_inspector_tab.get() == Live2DInspectorTab::Physics
-                                },
-                                move || live2d_inspector_tabs::physics_tab(phys_ctrl.clone(), ui),
-                            ))
-                            .child(when(
-                                move || ui.live2d_inspector_tab.get() == Live2DInspectorTab::Motion,
-                                move || live2d_inspector_tabs::motion_tab(motion_ctrl.clone(), ui),
-                            ))
-                            .child(when(
-                                move || ui.live2d_inspector_tab.get() == Live2DInspectorTab::Pet,
-                                move || pet_tab::pet_tab(pet_ctrl.clone(), ui),
-                            )),
-                    ),
-                ),
+                .child(when(
+                    move || ui.live2d_inspector_tab.get() == Live2DInspectorTab::Layers,
+                    move || live2d_layers_tab::layers_tab(layer_ctrl.clone(), ui),
+                ))
+                .child(when(
+                    move || ui.live2d_inspector_tab.get() != Live2DInspectorTab::Layers,
+                    move || {
+                        let vp_ctrl = vp_ctrl.clone();
+                        let track_ctrl = track_ctrl.clone();
+                        let pet_ctrl = pet_ctrl.clone();
+                        scroll().flex_1().min_w(px(0.0)).min_h(px(0.0)).child(
+                            view()
+                                .flex()
+                                .flex_col()
+                                .w_full()
+                                .p(px(10.0))
+                                .gap(px(10.0))
+                                .child(when(
+                                    move || {
+                                        ui.live2d_inspector_tab.get()
+                                            == Live2DInspectorTab::Viewport
+                                    },
+                                    move || viewport_tab::viewport_tab(vp_ctrl.clone(), ui),
+                                ))
+                                .child(when(
+                                    move || {
+                                        ui.live2d_inspector_tab.get()
+                                            == Live2DInspectorTab::Tracking
+                                    },
+                                    move || face_tracking::tracking_tab(track_ctrl.clone(), ui),
+                                ))
+                                .child(when(
+                                    move || {
+                                        ui.live2d_inspector_tab.get() == Live2DInspectorTab::Pet
+                                    },
+                                    move || pet_tab::pet_tab(pet_ctrl.clone(), ui),
+                                )),
+                        )
+                    },
+                )),
         )
 }
 
@@ -396,7 +388,9 @@ fn vertical_tab_rail(ui: WorkbenchSignals) -> impl IntoElement {
 
 fn tracking_mode_badge(mode: Live2DTrackingMode) -> &'static str {
     match mode {
-        Live2DTrackingMode::Cursor => "跟随",
+        Live2DTrackingMode::NaturalStand => "自然站立",
+        Live2DTrackingMode::Still => "静止",
+        Live2DTrackingMode::Cursor => "视角跟随",
         Live2DTrackingMode::SystemInput => "系统",
         Live2DTrackingMode::Pose => "姿态",
         Live2DTrackingMode::Demo => "演示",

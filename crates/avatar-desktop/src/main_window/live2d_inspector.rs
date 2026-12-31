@@ -23,13 +23,16 @@ impl Live2DInspectorTab {
     pub const ALL: &'static [Self] = &[
         Self::Viewport,
         Self::Tracking,
-        Self::Bones,
-        Self::Params,
         Self::Layers,
-        Self::Physics,
-        Self::Motion,
         Self::Pet,
     ];
+
+    pub fn unified(self) -> Self {
+        match self {
+            Self::Bones | Self::Params | Self::Physics | Self::Motion => Self::Layers,
+            other => other,
+        }
+    }
 
     pub fn short_label(self) -> &'static str {
         match self {

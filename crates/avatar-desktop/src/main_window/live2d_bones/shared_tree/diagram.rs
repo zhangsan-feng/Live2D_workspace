@@ -1,14 +1,14 @@
 //! Vector skeleton preview canvas with functional filters and `parent A -> child B` summary.
 use super::super::super::{live2d_inspector::l2d_pill_button, widgets::*};
 use super::bone_canvas::{
-    BoneDisplayFilter, DrawConfig, bone_visible, paint_drag_cursor, paint_skeleton,
-    relationship_summary,
+    BoneDisplayFilter, DrawConfig, paint_drag_cursor, paint_skeleton, relationship_summary,
+    visible_bones,
 };
 use super::ui::{EditMode, Target};
 use avatar_core::live2d::skeleton2d::Point;
 use avatar_core::live2d::skeleton2d::*;
 use avatar_pipeline::{SkeletonEdit, SkeletonEditorSnapshot};
-use nsh_core::prelude::*;
+use nsh_core::{element::ImageSrc, prelude::*};
 
 #[derive(Clone, Copy)]
 struct DiagramFrame {
@@ -20,9 +20,14 @@ struct DiagramFrame {
 }
 
 impl DiagramFrame {
-    fn fit(snap: &SkeletonEditorSnapshot, selected: usize, filter: BoneDisplayFilter) -> Self {
-        const MAX_W: f32 = 240.0;
-        const MAX_H: f32 = 304.0;
+    fn fit(
+        snap: &SkeletonEditorSnapshot,
+        selected: usize,
+        filter: BoneDisplayFilter,
+        artwork: bool,
+    ) -> Self {
+        const MAX_W: f32 = 260.0;
+        const MAX_H: f32 = 372.0;
         const PAD_PX: f32 = 16.0;
         let canvas = snap.canvas;
 
@@ -39,8 +44,14 @@ impl DiagramFrame {
             }
         };
 
+        let visible = visible_bones(snap, selected, filter);
+        if artwork && let Some(preview) = &snap.bind_preview {
+            let [x, y, w, h] = preview.bounds;
+            include([x, y]);
+            include([x + w, y + h]);
+        }
         for (i, b) in snap.rig.bones.iter().enumerate() {
-            if !bone_visible(&snap.rig, i, selected, filter) {
+            if !visible[i] && !artwork {
                 continue;
             }
             include(b.head);
@@ -50,7 +61,10 @@ impl DiagramFrame {
                 include(pb.tail);
             }
         }
-        if filter != BoneDisplayFilter::Control {
+        if matches!(
+            filter,
+            BoneDisplayFilter::All | BoneDisplayFilter::Physics | BoneDisplayFilter::Branch
+        ) {
             for c in &snap.rig.colliders {
                 include([c.center[0] - c.radius, c.center[1] - c.radius]);
                 include([c.center[0] + c.radius, c.center[1] + c.radius]);
@@ -118,14 +132,17 @@ pub(super) fn editor(
     collider: Signal<usize>,
     mode: Signal<EditMode>,
     bone_filter: Signal<BoneDisplayFilter>,
+    bind_artwork: Signal<bool>,
 ) -> View {
     let filter_now = bone_filter.get();
-    let frame = DiagramFrame::fit(snap, id, filter_now);
+    let artwork = bind_artwork.get() && snap.bind_preview.is_some();
+    let frame = DiagramFrame::fit(snap, id, filter_now, artwork);
     let dragging = signal(false);
     let cursor = signal(None::<Point>);
     let press = t.clone();
     let finish = t.clone();
     let rig = snap.rig.clone();
+    let edit_snap = snap.clone();
     let selected_collider = collider.get().min(rig.colliders.len().saturating_sub(1));
     let mode_now = mode.get();
 
@@ -138,7 +155,7 @@ pub(super) fn editor(
     let commit = move |p: Point| {
         commit_point(
             &finish,
-            &rig,
+            &edit_snap,
             id,
             selected_collider,
             mode_now,
@@ -159,14 +176,14 @@ pub(super) fn editor(
         frame.scale,
         DrawConfig {
             compact: true,
-            with_halo: false,
+            with_halo: artwork,
         },
         guide_bounds,
     );
 
     let (summary_top, summary_link) = relationship_summary(snap, id);
 
-    let panel = view()
+    let mut panel = view()
         .relative()
         .w(px(frame.size[0]))
         .h(px(frame.size[1]))
@@ -201,7 +218,25 @@ pub(super) fn editor(
                 cursor.set(None);
                 release(frame.model([e.position.x.0, e.position.y.0]));
             }
-        })
+        });
+    if artwork && let Some(preview) = &snap.bind_preview {
+        let [x, y, w, h] = preview.bounds;
+        let pos = frame.screen([x, y]);
+        let size_w = px(w * frame.scale);
+        let size_h = px(h * frame.scale);
+        let src = ImageSrc::rgba(preview.width, preview.height, preview.rgba8.clone())
+            .size(size(size_w, size_h));
+        panel = panel.child(
+            image(src)
+                .absolute()
+                .left(px(pos[0]))
+                .top(px(pos[1]))
+                .w(size_w)
+                .h(size_h)
+                .pointer_events(PointerEvents::None),
+        );
+    }
+    let panel = panel
         .child(
             canvas(skeleton_painter)
                 .absolute()
@@ -227,6 +262,9 @@ pub(super) fn editor(
     let filter_bar = view().flex().flex_row().flex_wrap().gap(px(3.0)).children(
         [
             ("全部", BoneDisplayFilter::All),
+            ("人体", BoneDisplayFilter::Body),
+            ("衣服", BoneDisplayFilter::Clothing),
+            ("头发饰品", BoneDisplayFilter::Hair),
             ("控制骨", BoneDisplayFilter::Control),
             ("物理骨", BoneDisplayFilter::Physics),
             ("当前分支", BoneDisplayFilter::Branch),
@@ -248,6 +286,17 @@ pub(super) fn editor(
         .flex_col()
         .items_center()
         .gap(px(4.0))
+        .child(l2d_pill_button(
+            move || {
+                if bind_artwork.get() {
+                    "角色+骨骼".into()
+                } else {
+                    "纯骨骼".into()
+                }
+            },
+            move || bind_artwork.get(),
+            move || bind_artwork.update(|v| *v = !*v),
+        ))
         .child(filter_bar)
         .child(
             view()
@@ -274,13 +323,7 @@ fn legend() -> View {
             .flex_row()
             .items_center()
             .gap(px(3.0))
-            .child(
-                view()
-                    .w(px(7.0))
-                    .h(px(7.0))
-                    .rounded(px(2.0))
-                    .bg(rgb(color)),
-            )
+            .child(view().w(px(7.0)).h(px(7.0)).rounded(px(2.0)).bg(rgb(color)))
             .child(text(label).text_xs().text_color(rgb(L2D_TEXT_SECONDARY)))
     };
     view()
@@ -299,7 +342,7 @@ fn legend() -> View {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn commit_point(
     t: &Target,
-    rig: &SkeletonRig,
+    snap: &SkeletonEditorSnapshot,
     id: usize,
     collider: usize,
     mode: EditMode,
@@ -307,26 +350,26 @@ pub(super) fn commit_point(
     selected: Signal<usize>,
     p: Point,
 ) {
+    let rig = &snap.rig;
     let Some(b) = rig.bones.get(id) else {
         return;
     };
     match mode {
         EditMode::Select => {
+            let visible = visible_bones(snap, id, filter);
+            let distance = |i: usize, b: &TreeBone| {
+                let (head, tail) = snap
+                    .pose
+                    .get(i)
+                    .map_or((b.head, b.tail), |p| (p.head, p.tail));
+                length(sub(p, closest_on_segment(p, head, tail)))
+            };
             let pick = rig
                 .bones
                 .iter()
                 .enumerate()
-                .filter(|(i, _)| bone_visible(rig, *i, id, filter))
-                .min_by(|(_, a), (_, b)| {
-                    length(sub(p, closest_on_segment(p, a.head, a.tail)))
-                        .total_cmp(&length(sub(p, closest_on_segment(p, b.head, b.tail))))
-                })
-                .or_else(|| {
-                    rig.bones.iter().enumerate().min_by(|(_, a), (_, b)| {
-                        length(sub(p, closest_on_segment(p, a.head, a.tail)))
-                            .total_cmp(&length(sub(p, closest_on_segment(p, b.head, b.tail))))
-                    })
-                });
+                .filter(|(i, _)| visible[*i])
+                .min_by(|(i, a), (j, b)| distance(*i, a).total_cmp(&distance(*j, b)));
             if let Some((i, _)) = pick {
                 selected.set(i);
             }

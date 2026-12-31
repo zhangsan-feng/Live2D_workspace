@@ -108,7 +108,7 @@ pub fn viewport_stage(
                         return;
                     }
                     if !ui.is_3d() && ui.skeleton_ui.shared_mode.get() && ui.skeleton_ui.viewport.get()
-                        && ui.live2d_inspector_tab.get()==super::live2d_inspector::Live2DInspectorTab::Bones {
+                        && ui.live2d_inspector_tab.get()==super::live2d_inspector::Live2DInspectorTab::Layers && ui.layer_tab.get()==super::live2d_layers_tab::LayerSubTab::Bones && ui.show_work_menu.get() {
                         last_drag.set(None);
                         return;
                     }
@@ -205,7 +205,7 @@ pub fn viewport_stage(
                 .min_h(px(0.0))
                 .overflow_hidden()
                 .child(when(
-                    move || !ui.is_3d() && ui.live2d_inspector_tab.get()==super::live2d_inspector::Live2DInspectorTab::Bones
+                    move || !ui.is_3d() && ui.live2d_inspector_tab.get()==super::live2d_inspector::Live2DInspectorTab::Layers && ui.layer_tab.get()==super::live2d_layers_tab::LayerSubTab::Bones && ui.show_work_menu.get()
                         && ui.skeleton_ui.shared_mode.get() && ui.skeleton_ui.viewport.get() && !ui.live2d_loading.get() && !ui.live2d_uploading.get(),
                     move || super::live2d_bones::skeleton_viewport_overlay(skeleton_ctrl.clone(),ui),
                 ))

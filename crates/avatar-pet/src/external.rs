@@ -29,7 +29,8 @@ pub fn open_attached(
     // Establish ownership before the new window can poll the pointer.
     controller.set_desktop_pet_active(true);
     if controller.pet_effective_dimension() == RenderDimension::Mode2D
-        && controller.tracking_mode() != Live2DTrackingMode::Cursor
+        && !matches!(controller.tracking_mode(),
+            Live2DTrackingMode::Cursor | Live2DTrackingMode::NaturalStand | Live2DTrackingMode::Still)
     {
         controller.set_live2d_tracking_mode(Live2DTrackingMode::Cursor);
     }

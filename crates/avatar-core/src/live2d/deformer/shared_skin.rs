@@ -4,7 +4,7 @@ use crate::live2d::{
     math::BodyShift,
     params::Live2DParams,
     skeleton2d::{
-        BoneAnchor, BoneTransform, Influence, LayerSkin, MAX_TREE_BONES, Point, SkeletonPose,
+        BoneAnchor, BoneTransform, LayerSkin, MAX_TREE_BONES, Point, SkeletonPose,
         SkeletonRig, length, sub,
     },
 };
@@ -15,8 +15,10 @@ mod elbow_bend;
 mod hand3d_attach;
 mod physics_ownership;
 mod shoulder;
+mod vertex_binding;
 pub(super) mod torso;
 pub(super) use shoulder::ShoulderAttachment;
+use vertex_binding::PreparedVertexSkin;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum ArmSegmentKind {
@@ -24,12 +26,6 @@ pub(super) enum ArmSegmentKind {
     None,
     Upper { root: usize, lower: usize },
     Forearm { root: usize, lower: usize },
-}
-
-#[derive(Clone, Copy, Default)]
-pub(super) struct VertexWeights {
-    indices: [u16; 4],
-    weights: [f32; 4],
 }
 
 /// Rigid 2D frame mapping rest canvas points into the live FFD anchor pose.
@@ -128,7 +124,7 @@ impl SkeletonAnchorFrames {
 #[derive(Default)]
 pub(super) struct SkinCache {
     pub rig: Arc<SkeletonRig>,
-    pub parts: Vec<Option<Vec<VertexWeights>>>,
+    pub parts: Vec<Option<PreparedVertexSkin>>,
     pub bone_anchors: Vec<BoneAnchor>,
     pub bone_anchor_roots: Vec<Option<usize>>,
     pub bone_arm_roots: Vec<Option<usize>>,
@@ -139,6 +135,8 @@ pub(super) struct SkinCache {
     pub body_root_bone: Option<usize>,
     pub lower_body_foot_y: f32,
     pub part_arm_roots: Vec<Option<usize>>,
+    pub part_leg_bound: Vec<bool>,
+    pub part_defer_body_shift: Vec<bool>,
     pub part_upper_only: Vec<bool>,
     pub part_arm_segment: Vec<ArmSegmentKind>,
     pub part_shoulder_attachments: Vec<Option<ShoulderAttachment>>,
@@ -230,50 +228,6 @@ pub(super) fn suppress_physics3_sway_params(params: &Live2DParams) -> Live2DPara
     out
 }
 
-fn weights_at(binding: &LayerSkin, uv: Point) -> VertexWeights {
-    let mut merged = [Influence::default(); 16];
-    let mut n = 0;
-    for (point, blend) in binding.samples(uv) {
-        if blend <= 0.0 {
-            continue;
-        }
-        for influence in point {
-            if influence.weight <= 0.0 {
-                continue;
-            }
-            let w = influence.weight * blend;
-            if let Some(existing) = merged[..n].iter_mut().find(|x| x.bone == influence.bone) {
-                existing.weight += w;
-            } else {
-                merged[n] = Influence {
-                    bone: influence.bone,
-                    weight: w,
-                };
-                n += 1;
-            }
-        }
-    }
-    let mut result = VertexWeights::default();
-    if n == 0 {
-        return result;
-    }
-    let total = merged[..n].iter().map(|w| w.weight).sum::<f32>().min(1.0);
-    merged[..n].sort_unstable_by(|a, b| b.weight.total_cmp(&a.weight).then(a.bone.cmp(&b.bone)));
-    let best = &merged[..n.min(4)];
-    let scale = total / best.iter().map(|w| w.weight).sum::<f32>();
-    for (i, w) in best.iter().enumerate() {
-        result.indices[i] = w.bone as u16;
-        result.weights[i] = w.weight * scale;
-    }
-    result
-}
-
-pub(super) fn compile(binding: &LayerSkin, uvs: &[f32]) -> Vec<VertexWeights> {
-    uvs.chunks_exact(2)
-        .map(|uv| weights_at(binding, [uv[0], uv[1]]))
-        .collect()
-}
-
 /// Affine displacement matrices, once per bone per frame (never sin/cos per vertex).
 /// When a bone follows a live FFD anchor (`Head`/`Neck`/`Body`), its rest & posed pivots
 /// are mapped into the anchor's live frame so rotations never drift during head turn or breath.
@@ -339,28 +293,6 @@ fn rigid_matrix(rest_head: Point, head: Point, angle: f32) -> [f32; 6] {
      head[1] - s * rest_head[0] - c * rest_head[1]]
 }
 
-pub(super) fn skin(
-    weights: &[VertexWeights],
-    matrices: &[[f32; 6]],
-    vertices: &mut [Live2DVertex],
-) {
-    for (vertex, weights) in vertices.iter_mut().zip(weights) {
-        let [x, y] = vertex.position;
-        let [mut dx, mut dy] = [0.0, 0.0];
-        for (&id, &w) in weights.indices.iter().zip(&weights.weights) {
-            if w <= 0.0 {
-                continue;
-            }
-            let Some(&[xx, xy, yx, yy, tx, ty]) = matrices.get(id as usize) else {
-                continue;
-            };
-            dx += w * (xx * x + xy * y + tx);
-            dy += w * (yx * x + yy * y + ty);
-        }
-        vertex.position = [x + dx, y + dy];
-    }
-}
-
 impl super::Live2DDeformState {
     /// Compiles and caches shared-skeleton vertex weights, effective FFD anchors,
     /// and per-part Physics3 double-swing suppression flags when the rig revision changes.
@@ -404,6 +336,9 @@ impl super::Live2DDeformState {
             })
             .collect();
         cache.part_arm_roots.resize(self.parts.len(), None);
+        cache.part_leg_bound.resize(self.parts.len(), false);
+        cache.part_defer_body_shift.resize(self.parts.len(), false);
+        let drives_body = crate::live2d::skeleton2d::rig_drives_body(rig);
         cache
             .part_uses_authored_physics
             .resize(self.parts.len(), false);
@@ -414,17 +349,25 @@ impl super::Live2DDeformState {
         let mut any_suppressed = false;
         for (i, part) in self.parts.iter().enumerate() {
             let binding = rig.layers.get(&part.meta.id);
-            if binding != cache.rig.layers.get(&part.meta.id) {
-                cache.parts[i] = binding.map(|b| compile(b, &part.uvs));
+            if binding != cache.rig.layers.get(&part.meta.id) || rig.evaluation.mode != cache.rig.evaluation.mode
+                || rig.bones.len() != cache.rig.bones.len() || rig.bones.iter().zip(&cache.rig.bones).any(|(a,b)| a.head != b.head || a.tail != b.tail) {
+                cache.parts[i] = binding.map(|b| PreparedVertexSkin::compile(b, &part.uvs, &part.base_positions, rig));
             }
             let overlapping = rig.suppress_overlapping_physics3
                 && binding.is_some_and(|b| skin_uses_dynamic_bone(b, rig));
             // Authored Physics3 owns the model's original hair, head accessories
             // and skirt when present. Keep authored FK/IK, but don't let generic
             // collisions or springs displace those carefully painted layers.
-            let authored_physics = overlapping && physics_ownership::owns_secondary_motion(
-                self.manifest.physics.as_deref(), part.role,
-            );
+            let configured_skeleton_phys = rig
+                .skeleton_physics_layers
+                .iter()
+                .any(|id| id == &part.meta.id);
+            let authored_physics = overlapping
+                && !configured_skeleton_phys
+                && physics_ownership::owns_secondary_motion(
+                    self.manifest.physics.as_deref(),
+                    part.role,
+                );
             cache.part_uses_authored_physics[i] = authored_physics;
             cache.any_authored_physics |= authored_physics;
             let suppress = overlapping && !authored_physics;
@@ -439,6 +382,13 @@ impl super::Live2DDeformState {
             } else {
                 None
             };
+            cache.part_leg_bound[i] = part.role == super::PartRole::LowerBody
+                && binding.is_some_and(|b| b.points.iter().any(|pt| pt.iter().any(|w|
+                    w.weight > 1e-4 && crate::live2d::skeleton2d::is_leg_bone_name(&rig.bones[w.bone].name))));
+            cache.part_defer_body_shift[i] = cache.part_arm_roots[i].is_some()
+                || (drives_body && binding.is_some_and(|b| b.points.iter().all(|pt|
+                    pt.iter().filter(|w| w.weight > 1e-4)
+                        .all(|w| rig.effective_anchor(w.bone) == BoneAnchor::Body))));
             cache.part_upper_only[i] = cache.part_arm_roots[i].is_some_and(|root| {
                 binding.is_some_and(|b| shoulder::rigid_to_root(b, root))
             });
@@ -501,6 +451,17 @@ impl super::Live2DDeformState {
     ) {
         self.sync_shared_skeleton(rig);
         let cache = &self.shared_skin_cache;
+        if rig.evaluation.generic() {
+            if pose.len() != rig.bones.len() { return; }
+            for (i, (part, binding)) in self.parts.iter().zip(&cache.parts).enumerate() {
+                let Some(binding) = binding else { continue; };
+                let start = part.base_vertex_offset as usize;
+                let end = start + part.base_positions.len()/2;
+                let selected = if self.last_node_physics_deformer.get(i).copied().unwrap_or(false) && authored.len() == pose.len() { authored } else { pose };
+                binding.apply_local(selected, &part.base_positions, &mut out.vertices[start..end]);
+            }
+            return;
+        }
         let valid_pose = !rig.layers.is_empty() && pose.len() == rig.bones.len();
         let transforms = if valid_pose {
             matrices_with_roots(
@@ -541,9 +502,9 @@ impl super::Live2DDeformState {
                 if let (Some(root), Some(p)) = (cache.bone_arm_roots[i], bone.projection) {
                     let size = length(sub(rig.bones[root].tail, rig.bones[root].head));
                     if i == root {
-                        front_upper[root] = p.depth > size * 0.18;
+                        front_upper[root] = p.depth > size * 0.34;
                     } else {
-                        front_roots[root] |= p.depth > size * 0.45;
+                        front_roots[root] |= p.depth > size * 0.60;
                     }
                 }
             }
@@ -594,12 +555,12 @@ impl super::Live2DDeformState {
             if let Some(weights) = weights {
                 if cache.part_uses_authored_physics[i] && !authored_transforms.is_empty() {
                     if has_authored {
-                        skin(weights, &authored_transforms, vertices);
+                        weights.apply(&authored_transforms, vertices);
                     }
                 } else if has_pose {
                     if cache.rig_drives_body
                         && part.role == super::PartRole::LowerBody
-                        && !torso::leg_bones_active(rig)
+                        && !cache.part_leg_bound[i]
                         && let Some(root) = cache.body_root_bone
                         && let Some(&root_mat) = transforms.get(root)
                     {
@@ -617,7 +578,7 @@ impl super::Live2DDeformState {
                         let pinned = shoulder::parent_matrix(pose, rig, root, self.last_anchor_frames.arms[root]);
                         shoulder::skin_shoulder(attachment, &part.base_positions, pinned, transforms[root], vertices);
                     } else {
-                        skin(weights, &transforms, vertices);
+                        weights.apply(&transforms, vertices);
                     }
                     match cache.part_arm_segment[i] {
                         ArmSegmentKind::Upper { root, .. } => {
@@ -646,7 +607,7 @@ impl super::Live2DDeformState {
             }
             // Project the already posed arm, not its rest vertices. The common
             // wrist/forearm joint stays coincident even with a body lean or zoom.
-            if body_shift.active && cache.part_arm_roots[i].is_some() {
+            if body_shift.active && cache.part_defer_body_shift[i] {
                 for vertex in vertices {
                     vertex.position = body_shift
                         .project(vertex.position[0], vertex.position[1], 1.0)

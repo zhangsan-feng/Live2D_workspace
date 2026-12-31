@@ -221,6 +221,7 @@ pub struct Head9AxisDeformer {
     pub parts: Vec<String>,
     pub bounds: PartBounds,
     pub lattice: Option<[usize; 2]>,
+    pub author_control: Option<[usize;2]>,
     pub is_rotation: bool,
     pub origin: Option<[f32; 2]>,
     pub keyforms: RigKeyforms,

@@ -1,5 +1,5 @@
 //! Live2D operation commands and validation.
-use super::{AppController, parameter_edits::ParameterState};
+use super::{AppController, edit_history::AuthoringState};
 use crate::PipelineTopic;
 use avatar_core::{
     Live2DPhysicsConfig, Live2DTrackingMode,
@@ -7,6 +7,22 @@ use avatar_core::{
 };
 
 impl AppController {
+    pub fn natural_stand_strength(&self) -> f32 {
+        self.scene
+            .lock()
+            .map(|s| s.live2d.natural_stand.strength)
+            .unwrap_or(1.0)
+    }
+
+    pub fn set_natural_stand_strength(&self, strength: f32) {
+        if let Ok(mut scene) = self.scene.lock() {
+            scene.live2d.natural_stand.strength =
+                avatar_core::live2d::params::NaturalStandMotion::validated_strength(strength);
+        }
+        self.publish_events(&[PipelineTopic::Tracking]);
+        self.wake_gpu();
+    }
+
     pub fn set_live2d_tracking_mode(&self, mode: Live2DTrackingMode) {
         if let Ok(mut guard) = self.scene.lock() {
             if guard.live2d.tracking_mode != mode {
@@ -15,6 +31,9 @@ impl AppController {
                 guard.live2d.pointer_active = false;
             }
             guard.live2d.tracking_mode = mode;
+            if mode == Live2DTrackingMode::Still {
+                guard.live2d.node_animation.playing = false;
+            }
         }
         self.publish_events(&[
             PipelineTopic::Tracking,
@@ -46,6 +65,8 @@ impl AppController {
             guard.live2d.active_motion_index = index;
             guard.live2d.motion_request = guard.live2d.motion_request.wrapping_add(1);
             guard.live2d.motion_clock = [0.; 2];
+            guard.live2d.motion_seek = None;
+            guard.live2d.motion_loop_override = None;
             guard.live2d.active_vowel = None;
             guard.live2d.hand_gesture_l = None;
             guard.live2d.hand_gesture_r = None;
@@ -105,7 +126,7 @@ impl AppController {
             if revision.is_some_and(|r| r != guard.live2d.model_revision) {
                 return false;
             }
-            let before = ParameterState::capture(&guard.live2d);
+            let before = AuthoringState::capture(&guard);
             // Reset facial expression channels to neutral before applying the new preset.
             if let Some(default_preset) = EXPRESSION_PRESETS.first() {
                 for &(k, v) in default_preset.params {
@@ -126,7 +147,7 @@ impl AppController {
             }
             guard.live2d.active_expression = expr_id.to_owned();
             guard.live2d.active_vowel = None;
-            self.record_parameter_state(before, ParameterState::capture(&guard.live2d), None);
+            self.record_authoring_edit(before, &guard, None);
         }
         self.publish_events(&[PipelineTopic::Parameters]);
         self.wake_gpu();
@@ -135,7 +156,7 @@ impl AppController {
 
     pub fn toggle_live2d_fx(&self, fx_id: &str) -> bool {
         let active = if let Ok(mut guard) = self.scene.lock() {
-            let before = ParameterState::capture(&guard.live2d);
+            let before = AuthoringState::capture(&guard);
             let now_active =
                 if let Some(pos) = guard.live2d.active_fx.iter().position(|id| id == fx_id) {
                     guard.live2d.active_fx.remove(pos);
@@ -164,7 +185,7 @@ impl AppController {
                     }
                 }
             }
-            self.record_parameter_state(before, ParameterState::capture(&guard.live2d), None);
+            self.record_authoring_edit(before, &guard, None);
             now_active
         } else {
             false
@@ -185,7 +206,7 @@ impl AppController {
             return;
         };
         if let Ok(mut guard) = self.scene.lock() {
-            let before = ParameterState::capture(&guard.live2d);
+            let before = AuthoringState::capture(&guard);
             for &(k, v) in preset.params {
                 guard.live2d.manual_params.set(k, v);
             }
@@ -194,7 +215,7 @@ impl AppController {
             } else {
                 Some(vowel_id.to_owned())
             };
-            self.record_parameter_state(before, ParameterState::capture(&guard.live2d), None);
+            self.record_authoring_edit(before, &guard, None);
         }
         self.publish_events(&[PipelineTopic::Parameters]);
         self.wake_gpu();
@@ -202,14 +223,14 @@ impl AppController {
 
     pub fn set_live2d_hand_gesture(&self, is_left: bool, gesture: usize) {
         if let Ok(mut guard) = self.scene.lock() {
-            let before = ParameterState::capture(&guard.live2d);
+            let before = AuthoringState::capture(&guard);
             let g = gesture.min(5);
             if is_left {
                 guard.live2d.hand_gesture_l = Some(g);
             } else {
                 guard.live2d.hand_gesture_r = Some(g);
             }
-            self.record_parameter_state(before, ParameterState::capture(&guard.live2d), None);
+            self.record_authoring_edit(before, &guard, None);
         }
         self.publish_events(&[PipelineTopic::Parameters]);
         self.wake_gpu();
@@ -234,12 +255,22 @@ impl AppController {
                 if id == "ParamHandRGesture" {
                     return g.live2d.hand_gesture_r.unwrap_or(0) as f32;
                 }
-                if g.live2d.tracking_mode == Live2DTrackingMode::Manual
+                if g.live2d.tracking_mode.is_manual_pose()
                     || (studio && g.live2d.input_owner == avatar_core::Live2DInputOwner::DesktopPet)
                 {
-                    g.live2d.manual_params.get(id)
+                    g.live2d.manual_params.get_optional(id).unwrap_or_else(|| {
+                        g.live2d
+                            .layer_tree
+                            .parameter_spec(id)
+                            .map_or_else(|| g.live2d.manual_params.get(id), |p| p.default)
+                    })
                 } else {
-                    g.live2d.params.get(id)
+                    g.live2d.params.get_optional(id).unwrap_or_else(|| {
+                        g.live2d
+                            .layer_tree
+                            .parameter_spec(id)
+                            .map_or_else(|| g.live2d.params.get(id), |p| p.default)
+                    })
                 }
             })
             .unwrap_or(0.0)
@@ -251,7 +282,7 @@ impl AppController {
 
     pub fn reset_live2d_param_group(&self, group: &str) {
         if let Ok(mut guard) = self.scene.lock() {
-            let before = ParameterState::capture(&guard.live2d);
+            let before = AuthoringState::capture(&guard);
             if group == "body" {
                 guard.live2d.hand_gesture_l = None;
                 guard.live2d.hand_gesture_r = None;
@@ -262,7 +293,7 @@ impl AppController {
             {
                 guard.live2d.manual_params.set(def.id, def.default_value);
             }
-            self.record_parameter_state(before, ParameterState::capture(&guard.live2d), None);
+            self.record_authoring_edit(before, &guard, None);
         }
         self.publish_events(&[PipelineTopic::Parameters]);
         self.wake_gpu();
@@ -270,14 +301,16 @@ impl AppController {
 
     pub fn reset_live2d_manual_params(&self) {
         if let Ok(mut guard) = self.scene.lock() {
-            let before = ParameterState::capture(&guard.live2d);
+            let before = AuthoringState::capture(&guard);
             guard.live2d.manual_params = avatar_core::Live2DParams::default();
+            let tree = guard.live2d.layer_tree.clone();
+            tree.initialize_parameters(&mut guard.live2d.manual_params);
             guard.live2d.active_expression = "default".to_owned();
             guard.live2d.active_vowel = None;
             guard.live2d.active_fx.clear();
             guard.live2d.hand_gesture_l = None;
             guard.live2d.hand_gesture_r = None;
-            self.record_parameter_state(before, ParameterState::capture(&guard.live2d), None);
+            self.record_authoring_edit(before, &guard, None);
         }
         self.publish_events(&[PipelineTopic::Parameters]);
         self.wake_gpu();
@@ -291,7 +324,9 @@ impl AppController {
     }
 
     pub fn update_physics_config(&self, f: impl FnOnce(&mut Live2DPhysicsConfig)) {
-        let Ok(mut guard) = self.scene.lock() else { return };
+        let Ok(mut guard) = self.scene.lock() else {
+            return;
+        };
         let mut next = guard.live2d.physics.clone();
         f(&mut next);
         let strengths = [next.head_rebound, next.body_rebound, next.limb_rebound];
