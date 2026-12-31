@@ -15,6 +15,11 @@ impl Live2DDeformState {
             let Some(vertices) = out.vertices.get_mut(start..end) else {
                 continue;
             };
+            // Validate each authored lattice once per part, not for every mesh vertex.
+            let local_warps: Vec<_> = s.local_warps
+                .iter()
+                .filter(|local| local.warp.enabled && local.warp.valid())
+                .collect();
             for (i, v) in vertices.iter_mut().enumerate() {
                 let u = v.uv[0].clamp(0.0, 1.0);
                 let t = v.uv[1].clamp(0.0, 1.0);
@@ -29,8 +34,8 @@ impl Live2DDeformState {
                     v.position[1] + s.bend[1] * u * u + delta[1],
                 ];
                 let bind = [part.base_positions[i*2],part.base_positions[i*2+1]];
-                for (bounds,warp) in &s.local_warps {
-                    let delta=warp.displacement(*bounds,bind);
+                for local in &local_warps {
+                    let delta=local.warp.displacement_validated(local.bounds,bind);
                     p[0]+=delta[0]*s.warp;
                     p[1]+=delta[1]*s.warp;
                 }

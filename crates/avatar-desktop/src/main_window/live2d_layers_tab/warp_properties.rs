@@ -30,7 +30,7 @@ pub(super) fn panel(
             .flex_col()
             .gap(px(3.0))
             .child(row(
-                "生效变形器",
+                "当前生效",
                 view()
                     .flex()
                     .flex_row()
@@ -38,7 +38,7 @@ pub(super) fn panel(
                     .flex_1()
                     .child(
                         text(if effective.is_empty() {
-                            "未绑定".into()
+                            "无共享变形器".into()
                         } else {
                             effective.join(" / ")
                         })
@@ -62,7 +62,7 @@ pub(super) fn panel(
                         .gap(px(3.0))
                         .child(
                             nsh_core::element::input()
-                                .placeholder("搜索变形器 ID")
+                                .placeholder("搜索已有变形器")
                                 .h(px(24.0))
                                 .text_xs()
                                 .on_change(move |s: &str| query.set(s.to_owned())),

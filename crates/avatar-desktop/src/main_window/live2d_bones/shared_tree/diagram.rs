@@ -25,8 +25,8 @@ impl DiagramFrame {
         selected: usize,
         filter: BoneDisplayFilter,
         artwork: bool,
+        max_width: f32,
     ) -> Self {
-        const MAX_W: f32 = 260.0;
         const MAX_H: f32 = 372.0;
         const PAD_PX: f32 = 16.0;
         let canvas = snap.canvas;
@@ -89,12 +89,12 @@ impl DiagramFrame {
             ([0.0, 0.0], canvas)
         };
 
-        let inner_w = (MAX_W - PAD_PX * 2.0).max(1.0);
+        let inner_w = (max_width - PAD_PX * 2.0).max(1.0);
         let inner_h = (MAX_H - PAD_PX * 2.0).max(1.0);
         let scale = (inner_w / view_span[0].max(1.0)).min(inner_h / view_span[1].max(1.0));
         let drawn_w = view_span[0] * scale;
         let drawn_h = view_span[1] * scale;
-        let box_w = (drawn_w + PAD_PX * 2.0).clamp(180.0, MAX_W);
+        let box_w = (drawn_w + PAD_PX * 2.0).clamp(180.0, max_width);
         let box_h = (drawn_h + PAD_PX * 2.0).clamp(192.0, MAX_H);
         let origin = [(box_w - drawn_w) * 0.5, (box_h - drawn_h) * 0.5];
 
@@ -133,10 +133,11 @@ pub(super) fn editor(
     mode: Signal<EditMode>,
     bone_filter: Signal<BoneDisplayFilter>,
     bind_artwork: Signal<bool>,
+    max_width: f32,
 ) -> View {
     let filter_now = bone_filter.get();
     let artwork = bind_artwork.get() && snap.bind_preview.is_some();
-    let frame = DiagramFrame::fit(snap, id, filter_now, artwork);
+    let frame = DiagramFrame::fit(snap, id, filter_now, artwork, max_width);
     let dragging = signal(false);
     let cursor = signal(None::<Point>);
     let press = t.clone();

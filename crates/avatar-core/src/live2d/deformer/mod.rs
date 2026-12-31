@@ -14,6 +14,8 @@ mod hand2d;
 pub mod kinematics;
 mod layers;
 mod node_animation;
+mod warp_viewport;
+pub use warp_viewport::PosedWarpControl;
 mod edited_topology;
 pub mod part_deform;
 mod part_deform_head;

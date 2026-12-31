@@ -15,7 +15,8 @@
 ### 2D 图层节点编辑
 - `avatar-core/src/live2d/layer_tree/`
   - `structure.rs` 节点同级/跨组排序、组配置复制、节点遮罩及层序反转规则编辑
-  - `local_warp.rs` 组/图片节点通用局部 Warp 网格、控制点及模型空间插值
+  - `warp_keyforms.rs` 参数化 Warp 控制点增量、独立关键形状、多轴插值及保形插入
+  - `local_warp.rs` 组/图片节点多网格堆栈、名称与编号、编辑姿态书签、旧单网格迁移、控制点、模型空间插值、密网格重采样与保形细分、参数形状采样、解除参数时保留当前轴切片
   - `topology.rs` 不破坏原始蒙皮、关键形状索引的网格拓扑数据与三角面编辑
 - `avatar-core/src/live2d/deformer/`
   - `edited_topology.rs` 基于原始变形顶点插值的编辑网格与渲染索引生成
@@ -23,7 +24,13 @@
   - `features.rs` 左侧节点编辑面板可展开功能树及节点管理
   - `batch.rs` 树节点多选、批量显隐、层序及移动操作
   - `order_mask.rs` 层序反转、遮罩、隔离合成与物理归属编辑
-  - `local_warp.rs` 局部 Warp 创建、开关及网格控制点编辑
+  - `local_warp.rs` 多网格逐项折叠列表、创建/重命名/删除/启停、网格内编辑姿态恢复/记录、参数与行列数、保形细分及控制点精调
+  - `warp_keyforms_ui.rs` 网格关联参数下拉选择、解除关联、基础/参数形状切换及关键点定位
+  - `warp_viewport/` 主视口选中网格编辑及控制点定位
+    - `core.rs` 模型空间投影、控制点命中及选中状态
+    - `interaction.rs` 控制点拖拽、实时更新与事务
+    - `ui.rs` 人物主视口半透明灰色控制网格及选中控制点叠加绘制
+    - `mod.rs` 网格编辑入口及模式调度
   - `topology.rs` 图片节点拓扑预览、顶点/三角面修改
 - `avatar-render-pipeline/src/pipeline_2d/live2d/`
   - `group_composite.rs` 嵌套隔离组离屏渲染及合成
@@ -49,7 +56,7 @@
 - `avatar-physics/src/skeleton2d/zipzi_spring.rs`  移植自 `zipzi-eval` 的 Spine 4.2/4.3 世界空间原点差分弹簧物理与子步滞后插值
 - `avatar-physics/src/skeleton2d/generic.rs`  固定时间步骨骼惯性、动态阵风、弹簧、重力、伸缩、软体偏移与碰撞
 - `avatar-pipeline/src/core/node_animation.rs`  节点动画与独立/继承绑定模式持久化、骨骼权重侧车兼容加载
-- `avatar-desktop/src/main_window/live2d_layers_tab/deformer_stack.rs`  节点变形模式、强度与 Warp 资源堆栈编辑
+- `avatar-desktop/src/main_window/live2d_layers_tab/deformer_stack.rs`  节点变形模式与强度、独立共享变形器资源堆栈编辑
 - `avatar-desktop/src/main_window/live2d_bones/shared_tree/constraints_ui.rs`  骨骼通用约束面板及自然站立波形导入
 - `avatar-mcp/src/skeleton2d.rs`  通用求解配置及逐顶点局部绑定编辑接口
 - 详细配置说明：`docs/sp2d-generic.md`
@@ -119,6 +126,7 @@
       - `hand_fingers.rs`  分指命名解析、腕骨下多节手指子链、羽化同框切片保护、呼吸微动与张合驱动
     - `deformer/`
       - `node_animation.rs`  蒙皮后应用继承的节点变换、顶点偏移及层序，保持手部附着
+      - `warp_viewport.rs`  从实际变形顶点插值局部 Warp 控制点姿态及偏移响应
       - `mod.rs`  Live2D 顶层 CPU 变形器运行时（`Live2DDeformState`）、帧输出与手势/换臂/眼泪/腮红调度
       - `anchors.rs`  解剖锚点、基础网格与曲面刘海细分
       - `build.rs`  运行时图层、组配置继承、眼眶绑定、睫毛细分与发束预绑定
@@ -214,6 +222,8 @@
     - `skeleton2d.rs`  共享骨骼控制
     - `bones2d.rs`  2D 骨骼加载、旧版骨架手指与双腿补齐
     - `layer_tree.rs`  2D B+ 树图层快照与统一节点编辑命令控制接口
+    - `local_warp.rs`  选中局部网格控制点实时编辑事务、编辑姿态自动记录、版本校验及撤销合并、主视口姿态反馈请求
+    - `local_warp_pose.rs`  网格编辑姿态采集与恢复，仅作用于编辑预览
     - `node_animation.rs`  共享播放/定位/循环控制，模型旁 node_animations.json 保存与按稳定节点标识重载
     - `input.rs`  设备输入、追踪参数归一化与共享场景姿态写入
     - `live2d_controls.rs`  Live2D 表情、手势、参数读写、站立摆幅与分组重置控制接口
@@ -223,6 +233,7 @@
     - `rig_assets.rs`  角色模型加载与无绑定标准模型的默认手臂骨架自动生成
 - `avatar-render-pipeline`
   - `src/`
+    - `warp_viewport.rs`  工作台 Warp 姿态反馈及选中节点/网格请求
     - `orchestrator.rs`  渲染帧调度、自然站立跨输出同步与持续渲染、手部过渡唤醒
     - `orchestrator/`
       - `live2d_slot.rs`  运行时头部配置、发束几何与回弹预设传递
@@ -239,14 +250,14 @@
     - `workspace_pointer.rs`  工作区光标归一化与舞台追踪
     - `live2d_inspector.rs`  属性检查器
     - `live2d_dock/viewport_tab.rs`  视角模式：自然站立、静止、视角跟随鼠标、站立摆幅档位及显示控制
-    - `live2d_inspector_tabs.rs`  参数与属性分页
+    - `live2d_inspector_tabs.rs`  动作播放、表情与追踪模式控制
     - `live2d_switch.rs`  模式切换
   - `src/main_window/live2d_layers_tab/`
     - `animation/`  图层节点动画工作台
       - `mod.rs`  动画能力、轨道、关键帧、权重、缓动编辑与保存
       - `timeline.rs`  播放/暂停/全局循环、30fps 定位及进度条
       - `tracks.rs`  变换、外观、网格、参数和骨骼目标选择
-    - `mod.rs`  B+ 树图层面板入口（图层树 / 底层叶子渲染链 / 贴图资源分页）
+    - `mod.rs`  B+ 树图层面板入口（图层树、贴图与底层叶子渲染链）
     - `tree_view.rs`  可折叠嵌套图层树视图与独立叶子渲染链 Z 序调层视图
     - `inspector.rs`  节点基础属性与变形面板路由
     - `skeleton_binding.rs`  当前节点骨骼绑定模式、骨骼树选择、权重与物理分组
@@ -309,7 +320,7 @@
 
 
 ### 2D 统一功能节点树
-- `avatar-desktop/src/main_window/live2d_layers_tab/features.rs`  图层能力分组、展开折叠标题与节点管理。
+- `avatar-desktop/src/main_window/live2d_layers_tab/features.rs`  图层能力分组、独立网格变形与共享变形器菜单、展开折叠及节点管理。
 - `avatar-desktop/src/main_window/live2d_layers_tab/tree_view.rs`  图层组、素材与功能子节点的展开、选择、独立渲染链。
 - `avatar-desktop/src/main_window/live2d_layers_tab/mesh_points.rs`  原图网格叠加、像素坐标顶点标记、跳转到顶点 X/Y 关键帧。
 - `avatar-core/src/live2d/deformer/setup_mesh.rs`  渲染和编辑共用的实际静态网格生成逻辑（包括自动细分）。
@@ -319,29 +330,34 @@
 
 
 ### 2D 图层浏览与独立参数编辑栏
-- `avatar-desktop/src/main_window/live2d_layers_tab/mod.rs`  固定图层 / 骨骼 / 动作三个菜单，图层区仅显示素材层级。
+- `avatar-desktop/src/main_window/live2d_layers_tab/mod.rs`  右侧图层区入口，仅显示素材层级与图层树。
 - `avatar-desktop/src/main_window/live2d_layers_tab/tree_view.rs`  真实图层树、可展开组、贴图缩略图、可见性及选中节点。
 - `avatar-desktop/src/main_window/live2d_layers_tab/thumbnail.rs`  从已有模型贴图源图缓存生成等比透明缩略图。
-- `avatar-desktop/src/main_window/live2d_layers_tab/editor_panel.rs`  主视口与右侧图层间的独立编辑栏；树形功能分组及内联属性编辑。
+- `avatar-desktop/src/main_window/live2d_layers_tab/editor_panel.rs`  主视口与右侧图层间的独立编辑栏；节点功能分组、内联属性及角色级工具入口。
+- `avatar-desktop/src/main_window/live2d_layers_tab/editor_sections.rs`  角色级骨骼编辑、动作与表情折叠区及骨骼视口状态。
 - `avatar-desktop/src/main_window/live2d_layers_tab/history.rs`  全局撤销重做入口及节点选中状态映射。
-- `avatar-desktop/src/main_window/live2d_dock/core.rs`  独立编辑栏宽度随工作区尺寸适配；编辑栏是 2D 工作台常驻区域，无关闭状态，切换菜单或角色不收回。
+- `avatar-desktop/src/main_window/live2d_dock/core.rs`  2D 工作台双栏比例布局、外部分隔条调整总宽、内部分隔条调整两栏比例、窄屏宽度限制。
 
 
 ### 2D 属性表和底部动画时间轴
 - `avatar-desktop/src/main_window/live2d_layers_tab/properties.rs`  紧凑属性表；名称、父组、不透明度、可见性、绘制顺序及组合成模式真实可编辑，稳定 ID、当前网格细分/顶点数和变形器绑定信息只读。
 - `avatar-desktop/src/main_window/live2d_parameters/slider.rs`  单行节点关联参数标签、连续滑块、数值输入（回车提交），复用参数撤销/重做事务。
+- `avatar-desktop/src/main_window/live2d_parameters/markers.rs`  参数关键位置的来源颜色、同角度聚合、悬停显示角度及所属网格/节点/变形器。
 - `avatar-desktop/src/main_window/live2d_timeline/{mod,transport,ruler}.rs`  2D 常驻底部动画条，切换节点动画或模型动作，播放暂停、循环、首尾/逐帧跳转与拖动定位，节点关键帧标记。
 - `avatar-pipeline/src/core/motion_timeline.rs`  已加载模型动作的真实时间、时长、播放及循环状态/跳转接口。
 - `avatar-core/src/live2d/motion.rs` / `avatar-animation/src/core.rs`  模型动作 seek 与循环覆盖；跳转时重新评估姿态并重置物理瞬态。
 - 物理仍保留在运行时、资产配置与既有全局开关中；不向图层属性、骨骼编辑器或动作轨道新增弹簧、阻尼、碰撞体等物理数值输入。
 
 ### 2D 数据驱动参数与参数关键形状
-- `avatar-core/src/live2d/layer_tree/parameter_shapes/{core,edit,evaluate}.rs`  每模型自定义参数定义、节点最多八轴参数空间、类型化关键形状编辑及张量积插值；缺失组合使用中性形状。
+- `avatar-core/src/live2d/layer_tree/parameter_shapes/{core,edit,evaluate}.rs`  引擎可绑定控制轴目录、每模型自定义参数定义、节点最多八轴参数空间、类型化关键形状编辑及张量积插值；缺失组合使用中性形状。
+- `avatar-core/src/live2d/layer_tree/parameter_shapes/markers.rs`  关联参数关键位置及来源数据投影，保留网格名称和资源归属。
 - `avatar-core/src/live2d/layer_tree/import.rs`  从现有 Warp/Blend 参数轴导入定义、关联关系及已有关键点位置，原始 Warp 表不被覆盖。
 - `avatar-core/src/live2d/layer_tree/animation/evaluate.rs` / `resolve.rs`  节点形状和时间动画采样、层级继承与全局轨道驱动、移除节点过滤
 - `avatar-pipeline/src/core/parameter_edits.rs` / `layer_tree.rs`  自定义参数范围检查、手动预览、事务及运行时重评估。
 - `avatar-pipeline/src/core/node_animation.rs`  节点动画与独立/继承绑定模式持久化、骨骼权重侧车兼容加载
-- `avatar-desktop/src/main_window/live2d_parameters/authoring/{mod,catalog,binding,imported}.rs`  当前节点关联参数过滤、节点参数定义和可见的通用通道快捷模板、关联控制轴、定位/新增/删除关键点、联合网格与数值通道编辑、导入 Warp 原有形状预览。
+- `avatar-desktop/src/main_window/live2d_parameters/authoring/{mod,catalog,binding,imported}.rs`  当前节点关联参数过滤、节点参数定义和可见的通用通道快捷模板、关联控制轴、定位/新增/删除关键点、联合网格与数值通道编辑、导入 Warp 原有形状预览。 默认显示引擎内置三轴角度预览。
+- `avatar-desktop/src/main_window/live2d_parameters/authoring/layout.rs`  参数预览、自定义参数与关键形状的分区、按钮和折叠布局。
+- `avatar-desktop/src/main_window/live2d_parameters/authoring/picker.rs`  完整引擎可绑定参数与模型参数分类、搜索及点击关联。
 - `avatar-desktop/src/main_window/live2d_layers_tab/mesh_keyform.rs`  源图网格关键形状顶点拖动，松开时原子保存当前参数坐标下的绑定空间偏移。
 - `avatar-desktop/src/main_window/live2d_dock/core.rs` / `mod.rs`  2D 动画时间轴拖动分隔条及高度限制。
 - `avatar-desktop/src/main_window/live2d_timeline/lanes.rs`  扩大时间轴后滚动查看所选节点的真实动画轨道和可跳转关键帧。

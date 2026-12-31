@@ -21,7 +21,7 @@ const RAIL_WIDTH: f32 = 42.0;
 const DOCK_RADIUS: f32 = 8.0;
 
 /// Vertical draggable divider between the 2D viewport and the right dock.
-pub fn vertical_splitter(ui: WorkbenchSignals) -> impl IntoElement {
+pub fn vertical_splitter(ui: WorkbenchSignals, splitter: Live2DResizeSplitter) -> impl IntoElement {
     let dock = ui.l2d_dock;
     view()
         .flex()
@@ -32,7 +32,7 @@ pub fn vertical_splitter(ui: WorkbenchSignals) -> impl IntoElement {
         .justify_center()
         .cursor(Cursor::ColResize)
         .on_press_down(move |_: &PressEvent| {
-            dock.start_resize(Live2DResizeSplitter::RightDock);
+            dock.start_resize(splitter);
         })
         .child(
             view()
@@ -40,20 +40,21 @@ pub fn vertical_splitter(ui: WorkbenchSignals) -> impl IntoElement {
                 .h_full()
                 .rounded(px(1.0))
                 .bg(move || {
-                    rgb(
-                        if dock.active_resize.get() == Some(Live2DResizeSplitter::RightDock) {
-                            L2D_ACCENT
-                        } else {
-                            L2D_BG_SURFACE
-                        },
-                    )
+                    rgb(if dock.active_resize.get() == Some(splitter) {
+                        L2D_ACCENT
+                    } else {
+                        L2D_BG_SURFACE
+                    })
                 })
                 .hover(|s| s.bg(rgb(L2D_ACCENT))),
         )
 }
 
 /// Horizontal draggable divider between the top Character Library and bottom Properties panel.
-pub fn horizontal_splitter(ui: WorkbenchSignals, splitter: Live2DResizeSplitter) -> impl IntoElement {
+pub fn horizontal_splitter(
+    ui: WorkbenchSignals,
+    splitter: Live2DResizeSplitter,
+) -> impl IntoElement {
     let dock = ui.l2d_dock;
     view()
         .flex()
@@ -72,13 +73,11 @@ pub fn horizontal_splitter(ui: WorkbenchSignals, splitter: Live2DResizeSplitter)
                 .h(px(2.0))
                 .rounded(px(1.0))
                 .bg(move || {
-                    rgb(
-                        if dock.active_resize.get() == Some(splitter) {
-                            L2D_ACCENT
-                        } else {
-                            L2D_BG_SURFACE
-                        },
-                    )
+                    rgb(if dock.active_resize.get() == Some(splitter) {
+                        L2D_ACCENT
+                    } else {
+                        L2D_BG_SURFACE
+                    })
                 })
                 .hover(|s| s.bg(rgb(L2D_ACCENT))),
         )
@@ -102,7 +101,7 @@ pub fn right_dock(controller: AppController, ui: WorkbenchSignals) -> impl IntoE
                     .flex()
                     .flex_col()
                     .flex_none()
-                    .w(move || px(dock.right_dock_width.get()))
+                    .w(move || px(dock.right_dock_width()))
                     .min_h(px(0.0))
                     .overflow_hidden()
                     .child(
@@ -144,21 +143,25 @@ pub fn right_dock(controller: AppController, ui: WorkbenchSignals) -> impl IntoE
         .child(when(
             move || !ui.show_work_menu.get(),
             move || {
-                dock_frame().w(px(30.0)).items_center().py(px(6.0)).child(
-                    view()
-                        .w(px(22.0))
-                        .h(px(22.0))
-                        .rounded(px(6.0))
-                        .items_center()
-                        .justify_center()
-                        .cursor_pointer()
-                        .bg(rgb(L2D_BG_PILL))
-                        .hover(|s| s.bg(rgb(L2D_BG_HOVER)))
-                        .on_press(move || {
-                            ui.show_work_menu.set(true);
-                        })
-                        .child(text("◂").text_xs().text_color(rgb(L2D_TEXT_PRIMARY))),
-                )
+                dock_frame()
+                    .w(px(core::COLLAPSED_RIGHT_DOCK_WIDTH))
+                    .items_center()
+                    .py(px(6.0))
+                    .child(
+                        view()
+                            .w(px(22.0))
+                            .h(px(22.0))
+                            .rounded(px(6.0))
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .bg(rgb(L2D_BG_PILL))
+                            .hover(|s| s.bg(rgb(L2D_BG_HOVER)))
+                            .on_press(move || {
+                                ui.show_work_menu.set(true);
+                            })
+                            .child(text("◂").text_xs().text_color(rgb(L2D_TEXT_PRIMARY))),
+                    )
             },
         ))
 }

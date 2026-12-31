@@ -82,6 +82,7 @@ pub(super) fn panel(
 ) -> View {
     let draft = signal(Draft::default());
     let open = signal(false);
+    let templates_open = signal(false);
     let selection = signal(0u64);
     let edit = c.clone();
     let listing = c;
@@ -109,53 +110,64 @@ pub(super) fn panel(
             view()
                 .flex()
                 .flex_row()
-                .gap(px(4.0))
+                .gap(px(5.0))
                 .items_center()
                 .child(
-                    text("自定义参数（模型共享）")
-                        .flex_1()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD),
+                    primary("＋ 新建并绑定", move || {
+                        if !can_create {
+                            status.set("此节点已达到参数上限".into());
+                            return;
+                        }
+                        draft.set(Draft {
+                            id: format!("ParamNode{node}Custom"),
+                            ..Draft::default()
+                        });
+                        selection.update(|v| *v = v.wrapping_add(1));
+                        open.set(true);
+                        templates_open.set(false);
+                    })
+                    .flex_1(),
                 )
-                .child(action_button("＋ 新建并绑定", move || {
-                    if !can_create {
-                        status.set("此节点已达到八轴上限".into());
-                        return;
-                    }
-                    draft.set(Draft {
-                        id: format!("ParamNode{node}Custom"),
-                        ..Draft::default()
-                    });
-                    selection.update(|v| *v = v.wrapping_add(1));
-                    open.set(true);
-                })),
+                .child(disclosure("常用模板", templates_open).flex_1()),
         )
-        .child(if can_create {
-            view().flex().flex_row().flex_wrap().gap(px(3.0)).children(
-                [
-                    (0, "＋辅助"),
-                    (1, "＋透明度"),
-                    (2, "＋位移 X"),
-                    (4, "＋位移 Y"),
-                    (3, "＋缩放"),
-                    (5, "＋旋转"),
-                    (6, "＋变形强度"),
+        .child(when(
+            move || can_create && templates_open.get(),
+            move || {
+                let mut panel = inset();
+                let presets = [
+                    (0, "辅助"),
+                    (1, "透明度"),
+                    (2, "位移 X"),
+                    (4, "位移 Y"),
+                    (3, "缩放"),
+                    (5, "旋转"),
+                    (6, "变形强度"),
                 ]
                 .into_iter()
-                .filter_map(|(kind, label)| {
-                    let preset = template(node, kind);
-                    (!defined.contains(&preset.id)).then(|| {
-                        action_button(label, move || {
-                            draft.set(preset.clone());
-                            selection.update(|v| *v = v.wrapping_add(1));
-                            open.set(true);
-                        })
-                    })
-                }),
-            )
-        } else {
-            view()
-        })
+                .filter(|(kind, _)| !defined.contains(&template(node, *kind).id))
+                .collect::<Vec<_>>();
+                for pair in presets.chunks(2) {
+                    let mut row = view().flex().flex_row().gap(px(4.0));
+                    for &(kind, label) in pair {
+                        let d = template(node, kind);
+                        row = row.child(
+                            secondary(label, move || {
+                                draft.set(d.clone());
+                                selection.update(|v| *v = v.wrapping_add(1));
+                                templates_open.set(false);
+                                open.set(true);
+                            })
+                            .flex_1(),
+                        );
+                    }
+                    if pair.len() == 1 {
+                        row = row.child(view().flex_1());
+                    }
+                    panel = panel.child(row);
+                }
+                panel
+            },
+        ))
         .child(dynamic(move || {
             let _ = ui.layer_revision.get();
             let _ = ui.live2d_revision.get();
@@ -174,7 +186,7 @@ pub(super) fn panel(
                         .gap(px(4.0))
                         .items_center()
                         .child(text(p.name.clone()).flex_1().truncate().text_xs())
-                        .child(action_button("编辑", move || {
+                        .child(secondary("编辑", move || {
                             draft.set(spec.clone().into());
                             selection.update(|v| *v = v.wrapping_add(1));
                             open.set(true);
@@ -187,10 +199,18 @@ pub(super) fn panel(
             move || open.get(),
             move || {
                 let ctrl = edit.clone();
-                view()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.0))
+                inset()
+                    .child(
+                        text(move || {
+                            if draft.get().existing {
+                                "编辑参数"
+                            } else {
+                                "新建参数"
+                            }
+                        })
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD),
+                    )
                     .child(dynamic(move || {
                         // Distinct keys for selection prevent stale input values, while typing is kept local.
                         let revision = selection.get();
@@ -236,7 +256,7 @@ pub(super) fn panel(
                             .flex()
                             .flex_row()
                             .gap(px(4.0))
-                            .child(action_button("应用", move || {
+                            .child(primary("应用", move || {
                                 let d = draft.get();
                                 let (Ok(min), Ok(max), Ok(default)) = (
                                     d.min.parse::<f32>(),
@@ -278,7 +298,7 @@ pub(super) fn panel(
                                     Err(e) => status.set(e.into()),
                                 }
                             }))
-                            .child(action_button("取消", move || open.set(false))),
+                            .child(secondary("取消", move || open.set(false))),
                     )
             },
         ))

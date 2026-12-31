@@ -45,7 +45,7 @@ pub(super) fn panel(
     }
     let toggle = c.clone();
     let edit = c.clone();
-    let mut result = view()
+    let result = view()
         .flex()
         .flex_col()
         .w_full()
@@ -99,12 +99,31 @@ pub(super) fn panel(
                 },
             ),
         ))
-        .child(super::local_warp::panel(c, ui, snap, node, status))
+        .child(super::local_warp::panel(c, ui, snap, node, status));
+    result
+}
+
+pub(super) fn shared_panel(
+    c: &AppController,
+    ui: WorkbenchSignals,
+    snap: &LayerTreeSnapshot,
+    node: NodeId,
+    status: Signal<SharedString>,
+) -> View {
+    let Some(n) = snap.tree.node(node) else {
+        return view();
+    };
+    let cap = n.capabilities.deformer.clone().unwrap_or_default();
+    let mut result = view()
+        .flex()
+        .flex_col()
+        .w_full()
+        .gap(px(5.0))
         .child(super::warp_properties::panel(c, ui, snap, node, status));
     let order = &cap.deformer_ids;
     if !order.is_empty() {
         result = result.child(
-            text("本节点资源顺序")
+            text("本节点绑定顺序")
                 .text_xs()
                 .font_weight(FontWeight::MEDIUM),
         );

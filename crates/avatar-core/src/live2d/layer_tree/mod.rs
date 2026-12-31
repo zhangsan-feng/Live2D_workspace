@@ -10,6 +10,7 @@ pub mod core;
 pub mod external;
 pub mod import;
 pub mod local_warp;
+pub mod warp_keyforms;
 pub mod parameter_shapes;
 pub mod resolve;
 mod skeleton_binding;

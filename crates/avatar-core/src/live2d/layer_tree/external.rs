@@ -5,6 +5,10 @@ use super::core::*;
 use super::resolve::sync_tree_skeleton_bindings;
 use crate::live2d::skeleton2d::SkeletonRig;
 
+fn first_grid_id() -> u32 {
+    1
+}
+
 /// Typed editing commands targeting any group or leaf node in [`LayerTree2D`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum LayerTreeEdit {
@@ -15,7 +19,19 @@ pub enum LayerTreeEdit {
     },
     SetLocalWarp {
         node: NodeId,
+        #[serde(default = "first_grid_id")]
+        grid: u32,
         warp: Option<super::local_warp::LocalWarp>,
+    },
+    SetLocalWarpPose {
+        node: NodeId,
+        grid: u32,
+        pose: super::local_warp::WarpEditPose,
+    },
+    RenameLocalWarp {
+        node: NodeId,
+        grid: u32,
+        name: String,
     },
     SetFlipRules {
         node: NodeId,
@@ -161,17 +177,34 @@ pub fn apply_layer_tree_edit(
             n.capabilities.topology = topology;
             Ok(true)
         }
-        LayerTreeEdit::SetLocalWarp { node, warp } => {
-            if warp.as_ref().is_some_and(|w| !w.valid()) {
+        LayerTreeEdit::SetLocalWarp { node, grid, warp } => {
+            if warp.as_ref().is_some_and(|w| {
+                !w.valid() || w.keyforms.as_ref().is_some_and(|k| !k.valid_for_tree(tree))
+            }) {
                 return Err("Invalid local lattice".into());
             }
             let n = tree.node_mut(node).ok_or("Unknown node")?;
-            if n.capabilities.local_warp == warp {
-                return Ok(false);
-            }
-            n.capabilities.local_warp = warp;
-            Ok(true)
+            n.capabilities.local_warps.set(grid, warp)
         }
+        LayerTreeEdit::SetLocalWarpPose { node, grid, pose } => {
+            if pose.iter().any(|(id, v)| {
+                tree.parameter_spec(id)
+                    .is_none_or(|p| !(p.min..=p.max).contains(v))
+            }) {
+                return Err("Invalid grid edit pose".into());
+            }
+            tree.node_mut(node)
+                .ok_or("Unknown node")?
+                .capabilities
+                .local_warps
+                .set_edit_pose(grid, pose)
+        }
+        LayerTreeEdit::RenameLocalWarp { node, grid, name } => tree
+            .node_mut(node)
+            .ok_or("Unknown node")?
+            .capabilities
+            .local_warps
+            .rename(grid, name),
         LayerTreeEdit::SetFlipRules { node, rules } => {
             super::structure::set_flip_rules(tree, node, rules)
         }

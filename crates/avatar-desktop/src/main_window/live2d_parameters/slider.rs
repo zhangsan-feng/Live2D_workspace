@@ -2,7 +2,7 @@
 
 use crate::core::AppController;
 use crate::main_window::{WorkbenchSignals, widgets::*};
-use avatar_core::live2d::layer_tree::parameter_shapes::ParameterSpec;
+use avatar_core::live2d::layer_tree::parameter_shapes::{ParameterKeyMarker, ParameterSpec};
 use nsh_core::{element::input, geometry::relative, prelude::*};
 
 const KNOB: f32 = 12.0;
@@ -23,7 +23,7 @@ pub(super) fn parameter_slider(
     controller: AppController,
     ui: WorkbenchSignals,
     def: ParameterSpec,
-    keys: Vec<f32>,
+    keys: Vec<ParameterKeyMarker>,
 ) -> impl IntoElement {
     let range = [def.min, def.max];
     let id = def.id.clone();
@@ -32,6 +32,7 @@ pub(super) fn parameter_slider(
     let knob_id = id.clone();
     let read_id = id.clone();
     let width = signal(0.0_f32);
+    let key_markers = super::markers::elements(&def, keys, width);
     let dragging = signal(false);
     let transaction = signal(None::<avatar_pipeline::core::ParameterEdit>);
     let pending = signal(None::<f32>);
@@ -159,22 +160,6 @@ pub(super) fn parameter_slider(
                                 }),
                         ),
                 )
-                .children(keys.into_iter().map(move |key| {
-                    view()
-                        .absolute()
-                        .top(px(6.0))
-                        .left(move || {
-                            px(
-                                normalized(range, key) * (width.get() - KNOB).max(0.0) + KNOB / 2.0
-                                    - 3.0,
-                            )
-                        })
-                        .w(px(6.0))
-                        .h(px(6.0))
-                        .rounded_full()
-                        .bg(rgb(0xD79B38))
-                        .pointer_events(PointerEvents::None)
-                }))
                 .child(
                     view()
                         .absolute()
@@ -196,7 +181,8 @@ pub(super) fn parameter_slider(
                         .border(px(1.0))
                         .border_color(rgb(BG_CHROME))
                         .pointer_events(PointerEvents::None),
-                ),
+                )
+                .children(key_markers),
         )
         .child(
             input()

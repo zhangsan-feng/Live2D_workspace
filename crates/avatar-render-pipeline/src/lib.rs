@@ -5,6 +5,7 @@ pub mod orchestrator;
 pub mod pipeline_2d;
 pub mod pipeline_3d;
 pub mod post;
+pub mod warp_viewport;
 
 pub use lighting::{LightUniforms, PointLightGpu, pack_light_rig};
 pub use orchestrator::{

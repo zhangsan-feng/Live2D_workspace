@@ -2,6 +2,9 @@
 mod binding;
 mod catalog;
 mod imported;
+mod layout;
+use layout::{SectionTone, danger, disclosure, inset, primary, secondary, section, subsection};
+mod picker;
 use super::*;
 use avatar_core::live2d::layer_tree::{
     NodeId,
@@ -16,7 +19,7 @@ pub(super) fn panel(c: AppController, ui: WorkbenchSignals) -> impl IntoElement 
     view()
         .flex()
         .flex_col()
-        .gap(px(4.0))
+        .gap(px(7.0))
         .child(dynamic(move || {
             let _ = ui.live2d_revision.get();
             let _ = ui.layer_revision.get();
@@ -25,12 +28,8 @@ pub(super) fn panel(c: AppController, ui: WorkbenchSignals) -> impl IntoElement 
             let Some(_) = snap.tree.node(node) else {
                 return Vec::<AnyElement>::new();
             };
-            let related = snap.tree.related_parameters(node);
-            let mut controls = view().flex().flex_col().gap(px(3.0)).child(
-                text("关联参数预览（模型共享值）")
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD),
-            );
+            let related = preview_parameters(&snap.tree, node);
+            let mut controls = view().flex().flex_col().gap(px(4.0));
             for id in &related {
                 if let Some(mut spec) = snap.tree.parameter_spec(id) {
                     if spec.imported {
@@ -40,20 +39,50 @@ pub(super) fn panel(c: AppController, ui: WorkbenchSignals) -> impl IntoElement 
                         edit.clone(),
                         ui,
                         spec,
-                        snap.tree.related_key_values(node, id),
+                        snap.tree.related_key_markers(node, id),
                     ));
                 }
             }
+            if related.is_empty() {
+                controls = controls.child(
+                    text("当前节点暂无关联参数")
+                        .text_xs()
+                        .text_color(rgb(L2D_TEXT_MUTED)),
+                );
+            } else {
+                let reset = edit.clone();
+                controls = controls.child(secondary("重置关联参数", move || {
+                    let snap = reset.layer_tree_snapshot();
+                    let ids = preview_parameters(&snap.tree, ui.layer_selected_node.get());
+                    if ids.is_empty() {
+                        return;
+                    }
+                    super::enter_manual(&reset, ui);
+                    let transaction = reset.begin_parameter_edit();
+                    for id in ids {
+                        if let Some(p) = snap.tree.parameter_spec(&id) {
+                            reset.update_parameter_edit(transaction, &id, p.default);
+                        }
+                    }
+                    ui.live2d_param_rev.update(|v| *v = v.wrapping_add(1));
+                }));
+            }
             controls = controls.child(imported::panel(&edit, ui, &snap, node));
-            controls = controls.child(catalog::panel(
-                edit.clone(),
-                ui,
-                status,
-                node,
-                snap.model_revision,
-            ));
-            controls = controls.child(binding::panel(&edit, ui, &snap, node, status));
-            vec![controls.into_element()]
+            vec![
+                section("关联参数预览 · 模型共享值", SectionTone::Preview, controls).into_element(),
+                section(
+                    "自定义参数 · 模型共享",
+                    SectionTone::Custom,
+                    catalog::panel(edit.clone(), ui, status, node, snap.model_revision),
+                )
+                .into_element(),
+                section(
+                    "参数关键形状",
+                    SectionTone::Keyforms,
+                    binding::panel(&edit, ui, &snap, node, status),
+                )
+                .into_element(),
+            ]
         }))
         .child(when(
             move || !status.get().is_empty(),
@@ -63,6 +92,24 @@ pub(super) fn panel(c: AppController, ui: WorkbenchSignals) -> impl IntoElement 
                     .text_color(rgb(L2D_TEXT_SECONDARY))
             },
         ))
+}
+/// Angle controls are always visible in the shared model preview; this does
+/// not create bindings or change the selected node's authored key shapes.
+fn preview_parameters(
+    tree: &avatar_core::live2d::layer_tree::LayerTree2D,
+    node: NodeId,
+) -> Vec<String> {
+    let mut ids: Vec<String> = ["ParamAngleX", "ParamAngleY", "ParamAngleZ"]
+        .into_iter()
+        .filter(|id| tree.parameter_spec(id).is_some())
+        .map(str::to_owned)
+        .collect();
+    for id in tree.related_parameters(node) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
 }
 fn submit(
     c: &AppController,
@@ -104,10 +151,5 @@ fn field(label: &'static str, content: impl IntoElement) -> View {
         .child(content)
 }
 fn header(label: &'static str) -> View {
-    view()
-        .w_full()
-        .px(px(4.0))
-        .py(px(3.0))
-        .bg(rgb(L2D_BG_TAB_TRACK))
-        .child(text(label).text_xs().font_weight(FontWeight::SEMIBOLD))
+    subsection(label)
 }

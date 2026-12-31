@@ -10,7 +10,6 @@ use avatar_asset::live2d::load_live2d_rig_from_path;
 use avatar_core::{
     Live2DDeformState, Live2DFrameOutput, Live2DInputOwner, Live2DParams, Live2DSceneState,
     Live2DTrackingMode, ObsBackdropMode, RenderDimension, SceneState,
-
 };
 use avatar_render_engine::{
     ACTIVE_FRAME_INTERVAL, EngineContext, FrameSurface, StageRenderer, wgpu,
@@ -104,6 +103,7 @@ impl RenderSurfaceMode {
 /// Coordinates texture sync, 2D/3D render passes, smart frame pacing, and per-frame scene evaluation.
 pub struct AvatarRenderPipeline {
     scene: SharedSceneHandle,
+    warp_viewport: Option<crate::warp_viewport::SharedWarpViewport>,
     live2d_slot: SharedLive2DRigHandle,
     surface_mode: RenderSurfaceMode,
     live2d_loaded_rev: u64,
@@ -136,6 +136,7 @@ impl AvatarRenderPipeline {
     pub fn new_with_live2d(scene: SharedSceneHandle, live2d_slot: SharedLive2DRigHandle) -> Self {
         Self {
             scene,
+            warp_viewport: None,
             live2d_slot,
             surface_mode: RenderSurfaceMode::Studio,
             live2d_loaded_rev: 0,
@@ -163,6 +164,14 @@ impl AvatarRenderPipeline {
             stepper: None,
             timeline_finished: None,
         }
+    }
+
+    pub fn with_warp_viewport(
+        mut self,
+        feedback: crate::warp_viewport::SharedWarpViewport,
+    ) -> Self {
+        self.warp_viewport = Some(feedback);
+        self
     }
 
     /// Attaches a per-frame simulation hook (such as `avatar-physics`) without violating DAG layering.
@@ -252,8 +261,8 @@ impl AvatarRenderPipeline {
             && let Some(path) = self.live2d_source_path.as_ref()
             && let Ok(mut rig) = load_live2d_rig_from_path(path)
         {
-            self.last_eval_params=None;
-            self.last_eval_rig_rev=u64::MAX;
+            self.last_eval_params = None;
+            self.last_eval_rig_rev = u64::MAX;
             let deformer = Live2DDeformState::new(rig.manifest);
             let mut renderer = Live2DRenderer::new(ctx, format);
             renderer.upload_rig_consuming(
@@ -387,17 +396,21 @@ impl StageRenderer for AvatarRenderPipeline {
                 } else {
                     (guard.zoom, guard.offset)
                 };
-                let (mut live2d_params, mut elapsed_sec, mut passive_preview) =
-                    self.surface_mode
-                        .live2d_preview(&guard.live2d, workspace_dim, pet_dim);
+                let (mut live2d_params, mut elapsed_sec, mut passive_preview) = self
+                    .surface_mode
+                    .live2d_preview(&guard.live2d, workspace_dim, pet_dim);
                 let head9axis = guard.live2d.head9axis_enabled;
                 let show_wireframe = !is_pet && !is_obs && guard.live2d.show_wireframe;
                 let layer_rev = guard.live2d.layer_revision;
+                let model_revision = guard.live2d.model_revision;
+                let tree_revision = guard.live2d.layer_tree_revision;
                 let layer_tree = guard.live2d.layer_tree.clone();
-                let animation_time = (layer_tree.animation_duration() > 0.0).then_some(guard.live2d.node_animation.time);
+                let animation_time = (layer_tree.animation_duration() > 0.0)
+                    .then_some(guard.live2d.node_animation.time);
                 let tracking_mode = guard.live2d.tracking_mode;
                 let still = tracking_mode == Live2DTrackingMode::Still;
-                let node_animating = !still && animation_time.is_some() && guard.live2d.node_animation.playing;
+                let node_animating =
+                    !still && animation_time.is_some() && guard.live2d.node_animation.playing;
                 if passive_preview && animation_time.is_some() {
                     live2d_params = guard.live2d.params.clone();
                     elapsed_sec = guard.live2d.elapsed_sec;
@@ -436,15 +449,18 @@ impl StageRenderer for AvatarRenderPipeline {
                     }
                     _ => PointerInput::Inactive,
                 };
-                let continuous = tracking_mode == Live2DTrackingMode::NaturalStand || node_animating || (guard.live2d.tracking_mode == Live2DTrackingMode::Pose
-                    && guard.live2d.input.pose().is_some())
+                let continuous = tracking_mode == Live2DTrackingMode::NaturalStand
+                    || node_animating
+                    || (guard.live2d.tracking_mode == Live2DTrackingMode::Pose
+                        && guard.live2d.input.pose().is_some())
                     || (guard.live2d.tracking_mode == Live2DTrackingMode::Demo
                         && guard.live2d.motion_playing);
                 // Physics must keep ticking even with breathing and blinking disabled.
-                let gentle_idle =
-                    !still && (tracking_mode.natural_idle(guard.auto_idle)
+                let gentle_idle = !still
+                    && (tracking_mode.natural_idle(guard.auto_idle)
                         || (guard.enable_physics && guard.live2d.physics.enabled));
-                let manual_static = passive_preview || still
+                let manual_static = passive_preview
+                    || still
                     || (guard.live2d.tracking_mode == Live2DTrackingMode::Manual
                         && !guard.auto_idle
                         && !guard.enable_physics);
@@ -508,13 +524,24 @@ impl StageRenderer for AvatarRenderPipeline {
                             &mut self.live2d_frame,
                         );
                         deformer.apply_node_animation(&mut self.live2d_frame);
-                        let topology = deformer.apply_edited_topology(&layer_tree,&mut self.live2d_frame);
-                        let topology_changed = !Arc::ptr_eq(&layer_tree,&self.last_layer_tree) || self.last_eval_rig_rev!=self.live2d_loaded_rev;
+                        let topology =
+                            deformer.apply_edited_topology(&layer_tree, &mut self.live2d_frame);
+                        let topology_changed = !Arc::ptr_eq(&layer_tree, &self.last_layer_tree)
+                            || self.last_eval_rig_rev != self.live2d_loaded_rev;
                         if topology_changed {
-                            if let Some((indices,wire))=topology {
-                                renderer.upload_mesh_indices(ctx,&indices,&wire);
-                            } else if self.last_layer_tree.nodes.iter().any(|n|n.capabilities.topology.is_some()) {
-                                renderer.upload_mesh_indices(ctx,deformer.static_indices(),deformer.static_wire_indices());
+                            if let Some((indices, wire)) = topology {
+                                renderer.upload_mesh_indices(ctx, &indices, &wire);
+                            } else if self
+                                .last_layer_tree
+                                .nodes
+                                .iter()
+                                .any(|n| n.capabilities.topology.is_some())
+                            {
+                                renderer.upload_mesh_indices(
+                                    ctx,
+                                    deformer.static_indices(),
+                                    deformer.static_wire_indices(),
+                                );
                             }
                         }
                         self.last_node_animation_time = animation_time;
@@ -550,6 +577,23 @@ impl StageRenderer for AvatarRenderPipeline {
                             },
                         )
                     };
+
+                    if let Some(feedback) = &self.warp_viewport {
+                        crate::warp_viewport::publish_pose(
+                            feedback,
+                            crate::warp_viewport::PoseSource {
+                                deformer,
+                                tree: &self.last_layer_tree,
+                                frame: &self.live2d_frame,
+                                parameters: self.last_eval_params.as_ref(),
+                                model_revision,
+                                tree_revision,
+                                zoom,
+                                pan: offset,
+                                deform_dirty,
+                            },
+                        );
+                    }
 
                     renderer.render(
                         ctx,

@@ -44,5 +44,8 @@ pub(super) fn node_inspector(
     if feature == super::LayerFeature::Deformer {
         return super::deformer_stack::panel(controller, ui, snap, nid, sp2d_status);
     }
+    if feature == super::LayerFeature::SharedDeformer {
+        return super::deformer_stack::shared_panel(controller, ui, snap, nid, sp2d_status);
+    }
     view()
 }

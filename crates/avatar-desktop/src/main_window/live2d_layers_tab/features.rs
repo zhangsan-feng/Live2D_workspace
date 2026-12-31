@@ -10,6 +10,7 @@ pub(crate) enum LayerFeature {
     Mesh,
     Skeleton,
     Deformer,
+    SharedDeformer,
     Animation,
     Parameters,
     Order,
@@ -21,17 +22,26 @@ impl LayerFeature {
             Self::General => "图层属性",
             Self::Mesh => "网格 / 顶点",
             Self::Skeleton => "骨骼绑定",
-            Self::Deformer => "变形 / 2.5D",
+            Self::Deformer => "网格变形",
+            Self::SharedDeformer => "共享变形器",
             Self::Animation => "动作帧",
             Self::Parameters => "参数 / 关键形状",
-            Self::Order => "绘制顺序 / 反转",
+            Self::Order => "图层顺序",
             Self::Mask => "裁剪遮罩",
         }
     }
 }
 pub(super) fn children(node: &LayerNode) -> Vec<LayerFeature> {
     use LayerFeature::*;
-    let mut out = vec![General, Parameters, Order, Deformer, Skeleton, Animation];
+    let mut out = vec![
+        General,
+        Parameters,
+        Order,
+        Deformer,
+        SharedDeformer,
+        Skeleton,
+        Animation,
+    ];
     if !node.is_group() {
         out.extend([Mesh, Mask]);
     }
@@ -55,15 +65,16 @@ pub(super) fn enabled(node: &LayerNode, feature: LayerFeature) -> bool {
         Parameters => node.capabilities.parameter_binding.is_some(),
         Mesh => node.capabilities.mesh.as_ref().is_some_and(|m| m.enabled),
         Skeleton => node.capabilities.skeleton.is_some(),
-        Deformer => {
-            node.capabilities
-                .local_warp
-                .as_ref()
-                .is_some_and(|w| w.enabled)
-                || node.capabilities.deformer.as_ref().is_some_and(|d| {
-                    d.mode != avatar_core::live2d::layer_tree::DeformerBindingMode::Disabled
-                })
-        }
+        Deformer => node
+            .capabilities
+            .local_warps
+            .0
+            .iter()
+            .any(|g| g.warp.enabled),
+        SharedDeformer => node.capabilities.deformer.as_ref().is_some_and(|d| {
+            !d.deformer_ids.is_empty()
+                && d.mode != avatar_core::live2d::layer_tree::DeformerBindingMode::Disabled
+        }),
         Animation => node.capabilities.animation.is_some(),
     }
 }

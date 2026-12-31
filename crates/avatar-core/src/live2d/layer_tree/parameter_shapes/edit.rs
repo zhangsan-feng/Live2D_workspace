@@ -135,6 +135,14 @@ pub fn edit(tree: &mut LayerTree2D, command: ParameterShapeEdit) -> Result<bool,
                     return Ok(false);
                 }
                 for n in &tree.nodes {
+                    if n.capabilities.local_warps.keyforms().any(|k| {
+                        k.axes.iter().any(|a| {
+                            a.parameter == p.id
+                                && a.knots.iter().any(|v| !(p.min..=p.max).contains(v))
+                        })
+                    }) {
+                        return Err("Existing Warp keyforms are outside the new range".into());
+                    }
                     if let Some(b) = &n.capabilities.parameter_binding {
                         if let Some(axis) = b.axes.iter().position(|id| *id == p.id) {
                             if b.forms
@@ -162,9 +170,13 @@ pub fn edit(tree: &mut LayerTree2D, command: ParameterShapeEdit) -> Result<bool,
             if tree.parameters[i].imported
                 || tree.nodes.iter().any(|n| {
                     n.capabilities
-                        .parameter_binding
-                        .as_ref()
-                        .is_some_and(|b| b.axes.contains(&id))
+                        .local_warps
+                        .keyforms()
+                        .any(|k| k.axes.iter().any(|a| a.parameter == id))
+                        || n.capabilities
+                            .parameter_binding
+                            .as_ref()
+                            .is_some_and(|b| b.axes.contains(&id))
                         || n.capabilities.animation.as_ref().is_some_and(|a| {
                             a.tracks
                                 .iter()

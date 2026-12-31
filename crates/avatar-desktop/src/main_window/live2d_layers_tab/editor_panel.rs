@@ -11,6 +11,7 @@ pub(in crate::main_window) fn editor_panel(
     let param_ctrl = controller.clone();
     let undo_ctrl = controller.clone();
     let redo_ctrl = controller.clone();
+    let sections_ctrl = controller.clone();
     let save_ctrl = controller;
     let bone_ui = super::skeleton_binding::BindingUi::new();
     let status = signal(SharedString::from(""));
@@ -22,7 +23,6 @@ pub(in crate::main_window) fn editor_panel(
         .flex_none()
         .w(move || px(ui.l2d_dock.layer_editor_width()))
         .min_h(px(0.0))
-        .ml(px(4.0))
         .rounded(px(8.0))
         .border(px(1.0))
         .border_color(rgb(L2D_BORDER))
@@ -181,7 +181,8 @@ pub(in crate::main_window) fn editor_panel(
                                 section.into_element()
                             })
                             .collect::<Vec<_>>()
-                    })),
+                    }))
+                    .child(super::editor_sections::panel(sections_ctrl, ui)),
             ),
         )
 }

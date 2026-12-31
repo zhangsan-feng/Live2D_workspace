@@ -1,5 +1,8 @@
 use super::super::{AnimationTarget, LayerNode, LayerTree2D, NodeId};
-use crate::live2d::{Live2DParams, params::param_def};
+use crate::live2d::{
+    Live2DParams,
+    params::{PARAM_DEFINITIONS, param_def},
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -30,6 +33,13 @@ impl ParameterSpec {
             && (self.min..=self.max).contains(&self.default)
     }
 }
+/// Bindable control axes, separated by ownership rather than current node usage.
+#[derive(Debug, Clone, Default)]
+pub struct BindingParameterCatalog {
+    pub engine: Vec<ParameterSpec>,
+    pub model: Vec<ParameterSpec>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ParameterValue {
     pub target: AnimationTarget,
@@ -100,6 +110,9 @@ impl LayerTree2D {
             if let Some(b) = &n.capabilities.parameter_binding {
                 ids.extend(b.axes.iter().cloned());
             }
+            for k in n.capabilities.local_warps.keyforms() {
+                ids.extend(k.axes.iter().map(|a| a.parameter.clone()));
+            }
             if let Some(a) = &n.capabilities.animation {
                 for t in &a.tracks {
                     if let AnimationTarget::Parameter(id) = &t.target {
@@ -112,7 +125,23 @@ impl LayerTree2D {
             .filter_map(|id| self.parameter_spec(id))
             .collect()
     }
-    fn related_parameter_nodes(&self, node: NodeId) -> Vec<NodeId> {
+    /// Complete engine controls plus model-specific declarations/references.
+    /// Read-only physics outputs remain excluded by parameter_spec.
+    pub fn binding_parameter_catalog(&self) -> BindingParameterCatalog {
+        BindingParameterCatalog {
+            engine: PARAM_DEFINITIONS
+                .iter()
+                .filter_map(|def| self.parameter_spec(def.id))
+                .collect(),
+            model: self
+                .parameter_catalog()
+                .into_iter()
+                .filter(|spec| param_def(&spec.id).is_none())
+                .collect(),
+        }
+    }
+
+    pub(super) fn related_parameter_nodes(&self, node: NodeId) -> Vec<NodeId> {
         let mut relevant = self.ancestor_chain(node);
         if self.node(node).is_some_and(|n| n.is_group()) {
             for leaf in self.subtree_leaves(node) {
@@ -136,6 +165,11 @@ impl LayerTree2D {
         for n in relevant.iter().filter_map(|&id| self.node(id)) {
             for rule in &n.flip_rules {
                 add(&rule.param);
+            }
+            for k in n.capabilities.local_warps.keyforms() {
+                for a in &k.axes {
+                    add(&a.parameter);
+                }
             }
             if let Some(b) = &n.capabilities.parameter_binding {
                 for id in &b.axes {
@@ -163,37 +197,10 @@ impl LayerTree2D {
         ids
     }
     pub fn related_key_values(&self, node: NodeId, param: &str) -> Vec<f32> {
-        let mut keys = vec![];
-        let related = self.related_parameter_nodes(node);
-        for n in related.iter().filter_map(|&id| self.node(id)) {
-            keys.extend(
-                n.flip_rules
-                    .iter()
-                    .filter(|rule| rule.param == param)
-                    .map(|rule| rule.threshold),
-            );
-            if let Some(b) = &n.capabilities.parameter_binding {
-                if let Some(i) = b.axes.iter().position(|id| id == param) {
-                    keys.extend(b.forms.iter().filter_map(|f| f.location.get(i).copied()));
-                }
-            }
-        }
-        for def in related
+        self.related_key_markers(node, param)
             .into_iter()
-            .flat_map(|id| self.effective_warp_chain(id))
-        {
-            if let Some(v) = self
-                .deformer_parameter_keys
-                .get(&def)
-                .and_then(|keys| keys.get(param))
-            {
-                keys.extend(v.iter().copied());
-            }
-        }
-        keys.retain(|v| v.is_finite());
-        keys.sort_by(f32::total_cmp);
-        keys.dedup();
-        keys
+            .map(|marker| marker.value)
+            .collect()
     }
     pub fn valid_parameter_binding(&self, node: &LayerNode, binding: &ParameterBinding) -> bool {
         let mut ids = std::collections::HashSet::new();

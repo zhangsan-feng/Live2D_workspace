@@ -174,7 +174,13 @@ pub(crate) fn tab(controller: AppController, ui: WorkbenchSignals) -> impl IntoE
                 l2d_pill_button(
                     || "主视角骨骼编辑".into(),
                     move || ui.skeleton_ui.viewport.get(),
-                    move || ui.skeleton_ui.viewport.update(|v| *v = !*v),
+                    move || {
+                        let next = !ui.skeleton_ui.viewport.get();
+                        if next {
+                            ui.warp_editor.reset();
+                        }
+                        ui.skeleton_ui.viewport.set(next);
+                    },
                 )
                 .into_element(),
             );
@@ -187,7 +193,7 @@ pub(crate) fn tab(controller: AppController, ui: WorkbenchSignals) -> impl IntoE
                 );
             }
             let n = snap.rig.bones.len();
-            result.push(tree(&t, &snap, selected, collider, mode).into_element());
+            result.push(tree(&t, &snap, selected, collider, mode, ui.l2d_dock.layer_editor_width()).into_element());
             if n == 0 {
                 return result;
             }
@@ -233,6 +239,7 @@ fn tree(
     selected: Signal<usize>,
     collider: Signal<usize>,
     mode: Signal<EditMode>,
+    panel_width: f32,
 ) -> View {
     let [w, h] = snap.canvas;
     let n = snap.rig.bones.len();
@@ -295,6 +302,7 @@ fn tree(
         mode,
         t.ui.bone_filter,
         t.ui.bind_artwork,
+        (panel_width - 64.0).clamp(180.0, 260.0),
     ));
     let visible = super::bone_canvas::visible_bones(snap, id, t.ui.bone_filter.get());
     card = card.child(view().flex().flex_col().gap(px(2.0)).children(

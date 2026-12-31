@@ -252,7 +252,8 @@ fn push_subtree(
     }
 }
 
-pub(super) fn mini_btn(label: &'static str, on_click: impl Fn() + 'static) -> View {
+pub(super) fn mini_btn(label: impl Into<SharedString>, on_click: impl Fn() + 'static) -> View {
+    let label: SharedString = label.into();
     view()
         .px(px(6.0))
         .py(px(2.0))

@@ -32,16 +32,11 @@ pub(super) fn panel(
         }))
 }
 fn resource(c: &AppController, ui: WorkbenchSignals, r: &WarpInfo) -> View {
-    let root = view()
-        .flex()
-        .flex_col()
-        .gap(px(3.0))
-        .child(header("模型已存储的关键形状"))
-        .child(
-            text(format!("{} · {}", r.id, r.axes.join(" / ")))
-                .text_xs()
-                .truncate(),
-        );
+    let root = inset().child(header("模型已存储的关键形状")).child(
+        text(format!("{} · {}", r.id, r.axes.join(" / ")))
+            .text_xs()
+            .truncate(),
+    );
     let mut stops = vec![];
     for i in 0..r.axes.len() {
         let mut values: Vec<_> = r

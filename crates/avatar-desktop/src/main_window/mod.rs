@@ -83,7 +83,7 @@ pub struct WorkbenchSignals {
     pub(crate) obs_channel: Signal<ObsChannelState>,
     pub live2d_library_open: Signal<bool>,
     pub layer_selected_node: Signal<usize>,
-    pub(crate) layer_tab: Signal<live2d_layers_tab::LayerSubTab>,
+    pub(crate) editor_sections: live2d_layers_tab::EditorSections,
     pub(crate) layer_multi_selected: Signal<std::collections::BTreeSet<usize>>,
     pub(crate) layer_multi_mode: Signal<bool>,
     pub(crate) layer_drag_node: Signal<Option<usize>>,
@@ -93,6 +93,7 @@ pub struct WorkbenchSignals {
         Signal<std::collections::BTreeSet<live2d_layers_tab::LayerFeature>>,
     pub mesh_keyform_mode: Signal<bool>,
     pub warp_selection: Signal<String>,
+    pub(crate) warp_editor: live2d_layers_tab::warp_viewport::WarpEditorSignals,
     pub live2d_inspector_tab: Signal<live2d_inspector::Live2DInspectorTab>,
     pub l2d_dock: live2d_dock::Live2DDockSignals,
     pub live2d_camera_preset: Signal<Live2DCameraPreset>,
@@ -164,7 +165,7 @@ impl WorkbenchSignals {
             obs_channel: signal(ObsChannelState::default()),
             live2d_library_open: signal(false),
             layer_selected_node: signal(0),
-            layer_tab: signal(Default::default()),
+            editor_sections: live2d_layers_tab::EditorSections::new(),
             layer_multi_selected: signal(std::collections::BTreeSet::new()),
             layer_multi_mode: signal(false),
             layer_drag_node: signal(None),
@@ -175,6 +176,7 @@ impl WorkbenchSignals {
             ])),
             mesh_keyform_mode: signal(false),
             warp_selection: signal(String::new()),
+            warp_editor: live2d_layers_tab::warp_viewport::WarpEditorSignals::new(),
             live2d_inspector_tab: signal(live2d_inspector::Live2DInspectorTab::default()),
             l2d_dock: live2d_dock::Live2DDockSignals::new(),
             live2d_camera_preset: signal(Live2DCameraPreset::FullBody),
@@ -415,6 +417,33 @@ fn build_workbench() -> impl IntoElement {
         }
     });
 
+    // Present the latest Studio-rendered Warp pose only during lattice editing.
+    let warp_ctrl = controller.clone();
+    let _warp_timer = set_interval(Duration::from_millis(16), move || {
+        let node = if live2d_layers_tab::warp_viewport::active(ui) {
+            let node = ui.layer_selected_node.get();
+            let selected = ui
+                .warp_editor
+                .grid
+                .get()
+                .filter(|(id, _)| *id == node)
+                .map(|(_, grid)| grid);
+            let snap = warp_ctrl.layer_tree_snapshot();
+            snap.tree
+                .node(node)
+                .and_then(|n| n.capabilities.local_warps.selected(selected))
+                .filter(|g| g.warp.enabled)
+                .map(|g| (node, g.id))
+        } else {
+            None
+        };
+        warp_ctrl.request_warp_viewport(node);
+        let next = node.and_then(|_| warp_ctrl.warp_viewport_frame());
+        if ui.warp_editor.posed.get() != next {
+            ui.warp_editor.posed.set(next);
+        }
+    });
+
     // Lightweight 500ms poll to refresh the bottom-bar FPS indicator without waking GPU.
     let fps_ctrl = controller.clone();
     let first_frame_seen = signal(false);
@@ -542,7 +571,10 @@ fn build_workbench() -> impl IntoElement {
                         }
                     } else {
                         match ui.l2d_dock.active_resize.get() {
-                            Some(live2d_dock::Live2DResizeSplitter::RightDock) => Cursor::ColResize,
+                            Some(
+                                live2d_dock::Live2DResizeSplitter::DockGroup
+                                | live2d_dock::Live2DResizeSplitter::RightDock,
+                            ) => Cursor::ColResize,
                             Some(
                                 live2d_dock::Live2DResizeSplitter::Library
                                 | live2d_dock::Live2DResizeSplitter::Timeline,
@@ -575,6 +607,7 @@ fn build_workbench() -> impl IntoElement {
                             ui.l2d_dock.apply_resize(
                                 [event.position.x.0, event.position.y.0],
                                 move_pointer.workspace_size(),
+                                ui.show_work_menu.get(),
                             );
                         } else {
                             ui.l2d_dock.end_resize();
@@ -663,12 +696,26 @@ fn build_workbench() -> impl IntoElement {
                         )),
                 )
                 .child(when(
+                    move || !ui.is_3d(),
+                    move || {
+                        live2d_dock::vertical_splitter(
+                            ui,
+                            live2d_dock::Live2DResizeSplitter::DockGroup,
+                        )
+                    },
+                ))
+                .child(when(
                     move || live2d_layers_tab::editor_visible(ui),
                     move || live2d_layers_tab::editor_panel(layer_editor_ctrl.clone(), ui),
                 ))
                 .child(when(
                     move || !ui.is_3d() && ui.show_work_menu.get(),
-                    move || live2d_dock::vertical_splitter(ui),
+                    move || {
+                        live2d_dock::vertical_splitter(
+                            ui,
+                            live2d_dock::Live2DResizeSplitter::RightDock,
+                        )
+                    },
                 ))
                 .child(when(
                     move || !ui.is_3d() && !ui.show_work_menu.get(),

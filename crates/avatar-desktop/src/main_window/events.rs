@@ -202,6 +202,7 @@ pub(super) fn subscribe(controller: &AppController, ui: WorkbenchSignals) {
             ]));
         ui.mesh_keyform_mode.set(false);
         ui.warp_selection.set(String::new());
+        ui.warp_editor.reset();
         ui.live2d_revision.update(|n| *n = n.wrapping_add(1));
     });
 }

@@ -3,6 +3,10 @@
 
 mod bones2d;
 mod layer_tree;
+mod local_warp;
+mod local_warp_pose;
+pub use local_warp::LocalWarpEdit;
+pub use avatar_render_pipeline::warp_viewport::WarpViewportFrame;
 mod node_animation;
 pub use layer_tree::{LayerTreeEdit, LayerTreeSnapshot};
 mod skeleton2d;
@@ -87,6 +91,7 @@ pub enum Live2DCameraPreset {
 #[derive(Clone)]
 pub struct AppController {
     scene: SharedSceneHandle,
+    warp_viewport: avatar_render_pipeline::warp_viewport::SharedWarpViewport,
     animation: Arc<Mutex<SharedAnimationState>>,
     edit_history: Arc<Mutex<avatar_editor::external::EditHistory<edit_history::AuthoringState>>>,
     edit_sequence: Arc<std::sync::atomic::AtomicU64>,
@@ -120,6 +125,7 @@ impl AppController {
 
         Self {
             scene: Arc::new(Mutex::new(SceneState::default())),
+            warp_viewport: Default::default(),
             animation,
             edit_history: Default::default(),
             edit_sequence: Default::default(),
@@ -236,6 +242,7 @@ impl AppController {
             Arc::clone(&self.live2d_slot),
         )
         .with_surface_mode(RenderSurfaceMode::Studio)
+        .with_warp_viewport(Arc::clone(&self.warp_viewport))
         .with_stepper(self.build_shared_stepper(RenderSurfaceMode::Studio))
         .with_timeline_finished({
             let events = Arc::clone(&self.events);

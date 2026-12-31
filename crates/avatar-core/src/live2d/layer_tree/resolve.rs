@@ -106,11 +106,25 @@ pub fn resolve_layer_tree_at(
         .nodes
         .iter()
         .filter_map(|node| {
-            let warp = node.capabilities.local_warp.as_ref()?;
-            if !warp.enabled {
+            if node.capabilities.local_warps.is_empty() {
                 return None;
             }
-            Some((node.id, (tree.node_bounds(node.id)?, warp.clone())))
+            let bounds = tree.node_bounds(node.id)?;
+            let grids: Vec<_> = node
+                .capabilities
+                .local_warps
+                .0
+                .iter()
+                .filter(|g| g.warp.enabled)
+                .map(|g| super::animation::LocalWarpSample {
+                    node: node.id,
+                    grid: g.id,
+                    bounds,
+                    warp: g.warp.evaluated(tree, params),
+                    strength: 1.0,
+                })
+                .collect();
+            Some((node.id, grids))
         })
         .collect();
     for entry in &tree.draw_order {
@@ -249,7 +263,7 @@ pub fn resolve_layer_tree_at(
                 }
             }
             if head25d_enabled && let Some(warp) = local_warps.get(&nid) {
-                animation.local_warps.push(warp.clone());
+                animation.local_warps.extend(warp.iter().cloned());
             }
 
             if let Some(p) = params {
@@ -275,8 +289,9 @@ pub fn resolve_layer_tree_at(
             LayerNodeKind::Group { .. } => (None, false, false),
         };
 
-        for (_, warp) in &mut animation.local_warps {
-            for point in &mut warp.offsets {
+        for local in &mut animation.local_warps {
+            local.strength = warp_strength;
+            for point in &mut local.warp.offsets {
                 for axis in point {
                     *axis *= warp_strength;
                 }

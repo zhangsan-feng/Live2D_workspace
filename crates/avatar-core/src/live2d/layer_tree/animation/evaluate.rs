@@ -45,6 +45,16 @@ impl AnimationAffine {
     }
 }
 
+/// Resolved authored lattice with its origin and inherited strength.
+#[derive(Debug, Clone)]
+pub struct LocalWarpSample {
+    pub node: NodeId,
+    pub grid: u32,
+    pub bounds: [f32; 4],
+    pub warp: super::super::local_warp::LocalWarp,
+    pub strength: f32,
+}
+
 #[derive(Debug, Clone)]
 pub struct NodeAnimationSample {
     pub affine: AnimationAffine,
@@ -56,7 +66,7 @@ pub struct NodeAnimationSample {
     pub vertex_offsets: BTreeMap<u32, [f32; 2]>,
     pub bind_offsets: BTreeMap<u32, [f32; 2]>,
     pub frame: Option<usize>,
-    pub local_warps: Vec<([f32; 4], super::super::local_warp::LocalWarp)>,
+    pub local_warps: Vec<LocalWarpSample>,
 }
 impl Default for NodeAnimationSample {
     fn default() -> Self {

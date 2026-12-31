@@ -1,13 +1,13 @@
 //! Central native `wgpu` viewport shared persistently by both 2D and 3D workspaces.
 
-use std::{cell::Cell, rc::Rc};
+use std::{cell::{Cell, RefCell}, rc::Rc};
 
 use avatar_core::scene3d::{Axis3D, TransformOp3D};
 use nsh_core::prelude::*;
 use nsh_gpu::GpuViewExt;
 
 use super::{
-    WorkbenchSignals, live2d_overlay, viewport_input,
+    WorkbenchSignals, live2d_layers_tab::warp_viewport, live2d_overlay, viewport_input,
     workspace_3d::{
         self,
         core::{OutlinerItem, Tool3D},
@@ -39,8 +39,16 @@ pub fn viewport_stage(
     let leave_ctrl = controller.clone();
     let overlay_ctrl = controller.clone();
     let skeleton_ctrl = controller.clone();
+    let warp_overlay_ctrl = controller.clone();
     let overlay_3d_ctrl = controller;
     let last_drag = Rc::new(Cell::new(None::<[f32; 2]>));
+    let press_pan = last_drag.clone();
+    let release_pan = last_drag.clone();
+    let warp_drag = Rc::new(RefCell::new(warp_viewport::DragSession::default()));
+    let warp_press = warp_drag.clone();
+    let warp_move = warp_drag.clone();
+    let warp_up = warp_drag.clone();
+    let warp_leave = warp_drag.clone();
     let leave_drag = last_drag.clone();
     let active_axis = Rc::new(Cell::new(None::<(Axis3D, [f32; 2])>));
     let press_axis = active_axis.clone();
@@ -63,8 +71,21 @@ pub fn viewport_stage(
             gpu_view()
                 .renderer(move || renderer_ctrl.build_gpu_renderer())
                 .on_press_down(move |event: &PressEvent| {
-                    if !ui.is_3d()
-                        || ui.w3d.active_resize.get().is_some()
+                    if !ui.is_3d() {
+                        if ui.l2d_dock.active_resize.get().is_none() {
+                            let b = press_bounds.get();
+                            if warp_press.borrow_mut().begin(
+                                &press_ctrl,
+                                ui,
+                                [b.size.width.0, b.size.height.0],
+                                [event.position.x.0, event.position.y.0],
+                            ) {
+                                press_pan.set(None);
+                            }
+                        }
+                        return;
+                    }
+                    if ui.w3d.active_resize.get().is_some()
                         || ui.w3d.render_opts.get().preview_2d_mode
                     {
                         return;
@@ -107,8 +128,16 @@ pub fn viewport_stage(
                         last_drag.set(None);
                         return;
                     }
-                    if !ui.is_3d() && ui.skeleton_ui.shared_mode.get() && ui.skeleton_ui.viewport.get()
-                        && ui.live2d_inspector_tab.get()==super::live2d_inspector::Live2DInspectorTab::Layers && ui.layer_tab.get()==super::live2d_layers_tab::LayerSubTab::Bones && ui.show_work_menu.get() {
+                    if warp_move.borrow().dragging() {
+                        last_drag.set(None);
+                        if event.pressed_button == Some(MouseButton::Left) {
+                            warp_move.borrow_mut().move_to(&move_ctrl, ui, pos);
+                        } else {
+                            warp_move.borrow_mut().finish(&move_ctrl, ui, Some(pos));
+                        }
+                        return;
+                    }
+                    if super::live2d_layers_tab::skeleton_overlay_visible(ui) {
                         last_drag.set(None);
                         return;
                     }
@@ -173,18 +202,30 @@ pub fn viewport_stage(
                         last_drag.set(None);
                     }
                 })
-                .on_mouse_up(move |_: &MouseEvent| {
+                .on_mouse_up(move |event: &MouseEvent| {
+                    if warp_up.borrow().dragging() {
+                        warp_up.borrow_mut().finish(
+                            &up_ctrl,
+                            ui,
+                            Some([event.position.x.0, event.position.y.0]),
+                        );
+                        release_pan.set(None);
+                    }
                     if up_axis.take().is_some() {
                         up_ctrl.end_gizmo_drag_3d();
                     }
                 })
                 .on_mouse_leave(move |_: &MouseEvent| {
                     leave_drag.set(None);
+                    warp_leave.borrow_mut().finish(&leave_ctrl, ui, None);
                     if leave_axis.take().is_some() {
                         leave_ctrl.end_gizmo_drag_3d();
                     }
                 })
                 .on_wheel(move |event: &WheelEvent| {
+                    if warp_drag.borrow().dragging() {
+                        return;
+                    }
                     let steps = if ui.is_3d() {
                         viewport_input::wheel_zoom_steps(event.delta)
                     } else {
@@ -205,8 +246,11 @@ pub fn viewport_stage(
                 .min_h(px(0.0))
                 .overflow_hidden()
                 .child(when(
-                    move || !ui.is_3d() && ui.live2d_inspector_tab.get()==super::live2d_inspector::Live2DInspectorTab::Layers && ui.layer_tab.get()==super::live2d_layers_tab::LayerSubTab::Bones && ui.show_work_menu.get()
-                        && ui.skeleton_ui.shared_mode.get() && ui.skeleton_ui.viewport.get() && !ui.live2d_loading.get() && !ui.live2d_uploading.get(),
+                    move || warp_viewport::active(ui),
+                    move || warp_viewport::overlay(warp_overlay_ctrl.clone(), ui),
+                ))
+                .child(when(
+                    move || super::live2d_layers_tab::skeleton_overlay_visible(ui),
                     move || super::live2d_bones::skeleton_viewport_overlay(skeleton_ctrl.clone(),ui),
                 ))
                 .child(when(

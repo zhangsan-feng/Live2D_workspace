@@ -14,17 +14,13 @@ pub(super) fn panel(
 ) -> View {
     let n = &snap.tree.nodes[node];
     let b = n.capabilities.parameter_binding.clone().unwrap_or_default();
-    let open = signal(false);
-    let search = signal(String::new());
-    let ctrl = c.clone();
     let axes = b.axes.clone();
-    let catalog = snap.tree.parameter_catalog();
-    let mut card = view()
-        .flex()
-        .flex_col()
-        .gap(px(4.0))
-        .child(header("参数关键形状"));
+    let mut card = view().flex().flex_col().gap(px(5.0));
     for id in &b.axes {
+        let label = snap
+            .tree
+            .parameter_spec(id)
+            .map_or_else(|| id.clone(), |spec| spec.name);
         let id = id.clone();
         let remove = c.clone();
         let mut next = b.axes.clone();
@@ -35,8 +31,12 @@ pub(super) fn panel(
                 .flex_row()
                 .items_center()
                 .gap(px(4.0))
-                .child(text(format!("轴：{id}")).flex_1().truncate().text_xs())
-                .child(action_button("移除", move || {
+                .px(px(5.0))
+                .py(px(3.0))
+                .rounded(px(4.0))
+                .bg(rgb(L2D_BG_CARD))
+                .child(text(format!("轴：{label}")).flex_1().truncate().text_xs())
+                .child(secondary("移除", move || {
                     if next.is_empty() {
                         status.set("请使用清空绑定移除最后一个轴及其关键点".into());
                     } else {
@@ -54,102 +54,13 @@ pub(super) fn panel(
         );
     }
     if axes.len() < MAX_AXES {
-        card = card
-            .child(action_button("＋ 关联参数", move || {
-                open.update(|v| *v = !*v)
-            }))
-            .child(when(
-                move || open.get(),
-                move || {
-                    let list = catalog.clone();
-                    let base = axes.clone();
-                    let c = ctrl.clone();
-                    view()
-                        .flex()
-                        .flex_col()
-                        .gap(px(3.0))
-                        .child(
-                            input()
-                                .placeholder("搜索参数名称或 ID")
-                                .h(px(24.0))
-                                .text_xs()
-                                .on_change(move |s: &str| search.set(s.to_owned())),
-                        )
-                        .child({
-                            let c = c.clone();
-                            let base = base.clone();
-                            action_button("按 Runtime ID 绑定", move || {
-                                let id = search.get().trim().to_owned();
-                                if base.contains(&id)
-                                    || c.layer_tree_snapshot().tree.parameter_spec(&id).is_none()
-                                {
-                                    status.set("请输入已定义的准确参数 ID".into());
-                                    return;
-                                }
-                                let mut next = base.clone();
-                                next.push(id);
-                                submit(
-                                    &c,
-                                    ui,
-                                    status,
-                                    ParameterShapeEdit::SetAxes { node, axes: next },
-                                );
-                            })
-                        })
-                        .child(
-                            scroll().h(px(125.0)).w_full().child(
-                                view()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .child(dynamic(move || {
-                                        let query = search.get().to_lowercase();
-                                        list.iter()
-                                            .filter(|p| {
-                                                !base.contains(&p.id)
-                                                    && (p.id.to_lowercase().contains(&query)
-                                                        || p.name.to_lowercase().contains(&query))
-                                            })
-                                            .map(|p| {
-                                                let mut next = base.clone();
-                                                next.push(p.id.clone());
-                                                let c = c.clone();
-                                                view()
-                                                    .w_full()
-                                                    .px(px(4.0))
-                                                    .py(px(2.0))
-                                                    .cursor_pointer()
-                                                    .hover(|s| s.bg(rgb(L2D_BG_HOVER)))
-                                                    .on_press(move || {
-                                                        submit(
-                                                            &c,
-                                                            ui,
-                                                            status,
-                                                            ParameterShapeEdit::SetAxes {
-                                                                node,
-                                                                axes: next.clone(),
-                                                            },
-                                                        )
-                                                    })
-                                                    .child(
-                                                        text(format!("{} · {}", p.name, p.id))
-                                                            .text_xs()
-                                                            .truncate(),
-                                                    )
-                                                    .into_element()
-                                            })
-                                            .collect::<Vec<_>>()
-                                    })),
-                            ),
-                        )
-                },
-            ));
+        card = card.child(super::picker::panel(c, ui, snap, node, status, &axes));
     }
     if b.axes.is_empty() {
         let existing = snap.tree.related_parameters(node);
         if !existing.is_empty() && existing.len() <= MAX_AXES {
             let ctrl = c.clone();
-            card = card.child(action_button("使用模型已有控制轴", move || {
+            card = card.child(secondary("使用模型已有控制轴", move || {
                 submit(
                     &ctrl,
                     ui,
@@ -170,32 +81,24 @@ pub(super) fn panel(
     let at_ctrl = c.clone();
     let at_binding = b.clone();
     card = card.child(
-        text(move || {
-            let _ = ui.live2d_param_rev.get();
-            let _ = ui.live2d_mode.get();
-            format!(
-                "当前位置：{}",
-                location_label(&coordinate(&at_ctrl, &at_binding))
+        inset()
+            .child(subsection("关键点"))
+            .child(
+                text(move || {
+                    let _ = ui.live2d_param_rev.get();
+                    let _ = ui.live2d_mode.get();
+                    format!(
+                        "当前位置：{}",
+                        location_label(&coordinate(&at_ctrl, &at_binding))
+                    )
+                })
+                .text_xs()
+                .text_color(rgb(L2D_TEXT_SECONDARY)),
             )
-        })
-        .text_xs()
-        .text_color(rgb(L2D_TEXT_SECONDARY)),
-    );
-    let add = c.clone();
-    let add_b = b.clone();
-    let delete = c.clone();
-    let delete_b = b.clone();
-    let capture = c.clone();
-    let capture_b = b.clone();
-    let clear = c.clone();
-    card = card
-        .child(
-            view()
-                .flex()
-                .flex_row()
-                .flex_wrap()
-                .gap(px(3.0))
-                .child(action_button("＋ 关键点", move || {
+            .child({
+                let add = c.clone();
+                let add_b = b.clone();
+                primary("＋ 添加当前关键点", move || {
                     let location = freeze_coordinate(&add, ui, &add_b);
                     let values = add_b.sample(&location);
                     submit(
@@ -206,44 +109,76 @@ pub(super) fn panel(
                             node,
                             form: ParameterForm { location, values },
                         },
-                    )
-                }))
-                .child(action_button("删除当前点", move || {
-                    submit(
-                        &delete,
-                        ui,
-                        status,
-                        ParameterShapeEdit::RemoveForm {
-                            node,
-                            location: freeze_coordinate(&delete, ui, &delete_b),
-                        },
-                    )
-                }))
-                .child(action_button("清空绑定", move || {
-                    submit(
-                        &clear,
-                        ui,
-                        status,
-                        ParameterShapeEdit::ClearBinding { node },
-                    )
-                })),
-        )
-        .child(action_button(
-            "复制动作帧形状（保留原动作）",
+                    );
+                })
+            })
+            .child(point_grid(c, ui, &b)),
+    );
+    let more_open = signal(false);
+    let delete = c.clone();
+    let delete_b = b.clone();
+    let capture = c.clone();
+    let capture_b = b.clone();
+    let clear = c.clone();
+    card = card
+        .child(disclosure("更多关键形状操作", more_open))
+        .child(when(
+            move || more_open.get(),
             move || {
-                submit(
-                    &capture,
-                    ui,
-                    status,
-                    ParameterShapeEdit::CaptureAnimation {
-                        node,
-                        location: freeze_coordinate(&capture, ui, &capture_b),
-                        time: ui.node_animation_clock.get().time,
-                    },
-                )
+                let delete = delete.clone();
+                let delete_b = delete_b.clone();
+                let capture = capture.clone();
+                let capture_b = capture_b.clone();
+                let clear = clear.clone();
+                inset()
+                    .child(secondary(
+                        "从动画帧复制形状（保留原动画）",
+                        move || {
+                            submit(
+                                &capture,
+                                ui,
+                                status,
+                                ParameterShapeEdit::CaptureAnimation {
+                                    node,
+                                    location: freeze_coordinate(&capture, ui, &capture_b),
+                                    time: ui.node_animation_clock.get().time,
+                                },
+                            );
+                        },
+                    ))
+                    .child(
+                        view()
+                            .flex()
+                            .flex_row()
+                            .gap(px(4.0))
+                            .child(
+                                danger("删除当前点", move || {
+                                    submit(
+                                        &delete,
+                                        ui,
+                                        status,
+                                        ParameterShapeEdit::RemoveForm {
+                                            node,
+                                            location: freeze_coordinate(&delete, ui, &delete_b),
+                                        },
+                                    );
+                                })
+                                .flex_1(),
+                            )
+                            .child(
+                                danger("清空绑定", move || {
+                                    submit(
+                                        &clear,
+                                        ui,
+                                        status,
+                                        ParameterShapeEdit::ClearBinding { node },
+                                    );
+                                })
+                                .flex_1(),
+                            ),
+                    )
             },
-        ))
-        .child(point_grid(c, ui, &b));
+        ));
     let mut channels = vec![
         ("位移 X".into(), AnimationTarget::TranslateX),
         ("位移 Y".into(), AnimationTarget::TranslateY),
@@ -264,22 +199,20 @@ pub(super) fn panel(
             }
         }
     }
-    let fields_open = signal(true);
-    card.child(action_button("关键形状属性 ▾", move || {
-        fields_open.update(|v| *v = !*v)
-    }))
-    .child(when(move || fields_open.get(), {
-        let ctrl = c.clone();
-        let b = b.clone();
-        move || {
-            view().flex().flex_col().gap(px(2.0)).children(
-                channels
-                    .clone()
-                    .into_iter()
-                    .map(|(label, target)| channel(&ctrl, ui, node, status, &b, label, target)),
-            )
-        }
-    }))
+    let fields_open = signal(false);
+    card.child(disclosure("关键形状参数", fields_open))
+        .child(when(move || fields_open.get(), {
+            let ctrl = c.clone();
+            let b = b.clone();
+            move || {
+                inset().children(
+                    channels
+                        .clone()
+                        .into_iter()
+                        .map(|(label, target)| channel(&ctrl, ui, node, status, &b, label, target)),
+                )
+            }
+        }))
 }
 fn coordinate(c: &AppController, b: &ParameterBinding) -> Vec<f32> {
     let snap = c.layer_tree_snapshot();
@@ -390,6 +323,7 @@ fn point_grid(c: &AppController, ui: WorkbenchSignals, b: &ParameterBinding) -> 
             }
             grid = grid.child(row);
         }
+        return grid;
     }
     let ctrl = c.clone();
     let bind = b.clone();

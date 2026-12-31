@@ -2,8 +2,8 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-use crate::live2d::skeleton2d::LayerSkin;
 use super::animation::NodeAnimation;
+use crate::live2d::skeleton2d::LayerSkin;
 
 /// Stable node index within [`LayerTree2D::nodes`].
 pub type NodeId = usize;
@@ -161,8 +161,12 @@ pub struct NodeCapabilities {
     pub animation: Option<NodeAnimation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parameter_binding: Option<super::parameter_shapes::ParameterBinding>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub local_warp: Option<super::local_warp::LocalWarp>,
+    #[serde(
+        default,
+        alias = "local_warp",
+        skip_serializing_if = "super::local_warp::WarpStack::is_empty"
+    )]
+    pub local_warps: super::local_warp::WarpStack,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub topology: Option<super::topology::MeshTopology>,
 }
@@ -246,15 +250,16 @@ pub struct LayerTree2D {
     #[serde(default)]
     pub deformer_catalog: Vec<String>,
     #[serde(default)]
-    pub warp_info: std::collections::BTreeMap<String,super::warp_info::WarpInfo>,
+    pub warp_info: std::collections::BTreeMap<String, super::warp_info::WarpInfo>,
     #[serde(default)]
-    pub warp_subdivision: std::collections::BTreeMap<String,super::warp_info::WarpSubdivision>,
+    pub warp_subdivision: std::collections::BTreeMap<String, super::warp_info::WarpSubdivision>,
     #[serde(default)]
     pub parameters: Vec<super::parameter_shapes::ParameterSpec>,
     #[serde(default)]
     pub deformer_parameters: std::collections::BTreeMap<String, Vec<String>>,
     #[serde(default)]
-    pub deformer_parameter_keys: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Vec<f32>>>,
+    pub deformer_parameter_keys:
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, Vec<f32>>>,
 }
 
 impl Default for LayerTree2D {
@@ -468,7 +473,9 @@ impl LayerTree2D {
 
     /// Validates tree acyclicity, group/leaf invariants, clip-mask acyclicity, and draw chain integrity.
     pub fn valid(&self) -> bool {
-        if self.warp_subdivision.values().any(|v| !v.valid()) { return false; }
+        if self.warp_subdivision.values().any(|v| !v.valid()) {
+            return false;
+        }
         if self.nodes.is_empty() {
             return self.draw_order.is_empty();
         }
@@ -476,10 +483,22 @@ impl LayerTree2D {
             return false;
         }
         for (idx, n) in self.nodes.iter().enumerate() {
-            if n.id != idx || !n.opacity.is_finite() || !n.color.valid()
-                || n.capabilities.animation.as_ref().is_some_and(|a| !a.valid())
-                || n.capabilities.local_warp.as_ref().is_some_and(|w| !w.valid())
-                || n.capabilities.topology.as_ref().is_some_and(|t| !t.valid() || n.capabilities.mesh.as_ref().is_none_or(|m|m.vertex_count!=t.source_count)) {
+            if n.id != idx
+                || !n.opacity.is_finite()
+                || !n.color.valid()
+                || n.capabilities
+                    .animation
+                    .as_ref()
+                    .is_some_and(|a| !a.valid())
+                || !n.capabilities.local_warps.valid()
+                || n.capabilities.topology.as_ref().is_some_and(|t| {
+                    !t.valid()
+                        || n.capabilities
+                            .mesh
+                            .as_ref()
+                            .is_none_or(|m| m.vertex_count != t.source_count)
+                })
+            {
                 return false;
             }
             if !n.is_group() && !n.children.is_empty() {

@@ -78,7 +78,7 @@ pub(super) fn load(
         let owner = saved_skeleton.as_ref().map(|s| s.physics_owner);
         let saved_kind = node.kind.clone();
         let saved_rules = node.flip_rules.clone();
-        let local_warp = node.capabilities.local_warp.take();
+        let local_warps = std::mem::take(&mut node.capabilities.local_warps);
         let topology = node.capabilities.topology.take();
         let visible = node.visible;
         let opacity = node.opacity;
@@ -116,7 +116,7 @@ pub(super) fn load(
             }
             if doc.version >= 3 {
                 node.flip_rules = saved_rules;
-                node.capabilities.local_warp = local_warp;
+                node.capabilities.local_warps = local_warps;
                 if let (
                     avatar_core::live2d::layer_tree::LayerNodeKind::ArtLayer {
                         clip_by,
@@ -229,6 +229,34 @@ pub(super) fn load(
         .collect();
     for id in invalid {
         tree.nodes[id].capabilities.parameter_binding = None;
+    }
+    let mut invalid_warps = Vec::new();
+    for n in &tree.nodes {
+        for g in &n.capabilities.local_warps.0 {
+            if g.warp
+                .keyforms
+                .as_ref()
+                .is_some_and(|k| !k.valid_for_tree(&tree))
+            {
+                invalid_warps.push((n.id, g.id));
+            }
+        }
+    }
+    for (id, grid) in invalid_warps {
+        log::warn!(
+            "Skipped incompatible Warp keyforms on node {} grid {}",
+            tree.nodes[id].key,
+            grid
+        );
+        if let Some(g) = tree.nodes[id]
+            .capabilities
+            .local_warps
+            .0
+            .iter_mut()
+            .find(|g| g.id == grid)
+        {
+            g.warp.keyforms = None;
+        }
     }
     for e in &mut tree.draw_order {
         if let Some(original) = draw.get(e.part_id.as_str()) {
@@ -399,7 +427,7 @@ impl AppController {
             });
             node.capabilities = NodeCapabilities {
                 mesh: node.capabilities.mesh.take(),
-                local_warp: node.capabilities.local_warp.take(),
+                local_warps: std::mem::take(&mut node.capabilities.local_warps),
                 topology: node.capabilities.topology.take(),
                 animation,
                 parameter_binding: binding,
